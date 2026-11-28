@@ -19,6 +19,12 @@
     ::-webkit-scrollbar-track { background: #F5E642; }
     ::-webkit-scrollbar-thumb { background: #111111; border-radius: 2px; }
 
+    /* 用語表 (glossary): one row = Japanese | English | Español | Français | delete */
+    .glossary-row { display: grid; grid-template-columns: 1.2fr 1fr 1fr 1fr 32px; gap: 6px; align-items: end; margin-bottom: 6px; }
+    .glossary-row input { width: 100%; min-width: 0; }
+    .glossary-row input:focus { outline: none; border-color: #E8720C !important; }
+    .glossary-cap { display: none; }
+
     @media (max-width: 768px) {
       .app-outer {
         padding: 32px 16px 60px !important;
@@ -100,6 +106,49 @@
         font-size: 16px !important;
         min-width: 0 !important;
         width: 100% !important;
+      }
+      /* 用語表 on a phone: the Japanese term on its own line, the three languages below it */
+      .glossary-head {
+        display: none !important;
+      }
+      .glossary-row {
+        grid-template-columns: 1fr 1fr 1fr 32px !important;
+        margin-bottom: 14px !important;
+      }
+      .glossary-row .glossary-jp {
+        grid-column: 1 / 4;
+      }
+      .glossary-row .glossary-del {
+        grid-column: 4;
+        grid-row: 1;
+      }
+      .glossary-cap {
+        display: block !important;
+      }
+    }
+
+    /* 用語表 on a narrow phone: one field per line, its label to the left */
+    @media (max-width: 520px) {
+      .glossary-row {
+        grid-template-columns: 1fr 32px !important;
+        align-items: center !important;
+        margin-bottom: 18px !important;
+      }
+      .glossary-row > div,
+      .glossary-row .glossary-jp {
+        grid-column: 1;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .glossary-row .glossary-del {
+        grid-column: 2;
+        grid-row: 1;
+      }
+      .glossary-cap {
+        width: 66px;
+        flex-shrink: 0;
+        margin-bottom: 0 !important;
       }
     }
   </style>
@@ -768,24 +817,72 @@ Structure every response EXACTLY like this:
     // Thinking counts toward it (and is billed) even though it is never shown.
     const MAX_TOKENS = 64000;
 
-    // PLAIN_TEXT_RULE: sent after every system prompt (all three languages and
-    // the reverse direction). The app shows the model's text exactly as it
-    // arrives, so Markdown marks such as **title** would appear on screen and
-    // be copied into the manuscript. The rule is added here, when the request
-    // is built, so that the prompt texts above stay exactly as written.
+    // ── Additions to the system prompt ─────────────────────────────────────
+    // The prompt texts above are never edited. The pieces below are joined to
+    // the end of the chosen prompt at the moment a request is sent
+    // (buildSystemPrompt), in this order:
+    //   1. GLOSSARY        — the author's fixed terms, from the 用語表 table
+    //                        (only when it has an entry for the language in use)
+    //   2. PLAIN_TEXT_RULE — always
+
+    const RULE_LINE = "━━━━━━━━━━━━━━━━━━━━━━";
+
+    // PLAIN_TEXT_RULE: the app shows the model's text exactly as it arrives,
+    // so Markdown marks such as **title** would appear on screen and be copied
+    // into the manuscript.
     const PLAIN_TEXT_RULE =
       "Output plain text only. Do not use Markdown formatting " +
       "(no asterisks for bold or italics, no # headings).";
 
+    // 用語表 rows are { jp, en, es, fr }. A row counts for a language only when
+    // both its Japanese term and its term in that language are filled in.
+    function glossaryPairs(rows, lang) {
+      return (rows || [])
+        .map((r) => ({ jp: (r.jp || "").trim(), term: (r[lang] || "").trim() }))
+        .filter((p) => p.jp && p.term);
+    }
+
+    // The GLOSSARY section for one request: only the column of the language in
+    // use is sent. In the reverse direction the same rows are read right to left.
+    function buildGlossaryBlock(rows, lang, direction) {
+      const pairs = glossaryPairs(rows, lang);
+      if (pairs.length === 0) return "";
+      const reverse = direction === "world2jp";
+      const rule = reverse
+        ? "When a term on the left appears in the input, write it in Japanese with\n" +
+          "the term on the right, exactly as given."
+        : "When a Japanese term on the left appears in the input, translate it with\n" +
+          "the term on the right, exactly as spelled. Change its form only where the\n" +
+          "grammar of the sentence requires it.";
+      return [
+        RULE_LINE,
+        "GLOSSARY — FIXED BY THE AUTHOR:",
+        rule,
+        "These are the author's decisions; they override your own choice.",
+        ...pairs.map((p) => (reverse ? `· ${p.term} → ${p.jp}` : `· ${p.jp} → ${p.term}`)),
+      ].join("\n");
+    }
+
+    // The complete system prompt for one request: the prompt text, untouched,
+    // followed by the additions.
+    function buildSystemPrompt(basePrompt, direction, lang, glossaryRows) {
+      const parts = [basePrompt];
+      const glossary = buildGlossaryBlock(glossaryRows, lang, direction);
+      if (glossary) parts.push(glossary);
+      parts.push(PLAIN_TEXT_RULE);
+      return parts.join("\n\n");
+    }
+
     // One request body for both paths, so their parameters cannot drift apart.
     // There is deliberately no "thinking" field: on this model thinking is
     // always on and cannot be turned off; output_config.effort sets its depth.
+    // systemPrompt is the complete text from buildSystemPrompt.
     function buildRequestBody(text, systemPrompt, stream) {
       const body = {
         model: MODEL_ID,
         max_tokens: MAX_TOKENS,
         output_config: { effort: THINKING_EFFORT },
-        system: systemPrompt + "\n\n" + PLAIN_TEXT_RULE,
+        system: systemPrompt,
         messages: [{ role: "user", content: text }],
       };
       if (stream) body.stream = true;
@@ -1142,6 +1239,165 @@ Structure every response EXACTLY like this:
       );
     }
 
+    // ── 用語表 (glossary) ───────────────────────────────────────────────────
+    // A small table the author fills in: Japanese | English | Español | Français.
+    // It is kept in this browser only (localStorage), like the API key, and is
+    // sent nowhere except inside a translation request.
+    const GLOSSARY_KEY = "dansho_glossary";
+    const GLOSSARY_LANGS = [
+      { key: "en", label: "English" },
+      { key: "es", label: "Español" },
+      { key: "fr", label: "Français" },
+    ];
+
+    function loadGlossary() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(GLOSSARY_KEY) || "[]");
+        if (!Array.isArray(saved)) return [];
+        return saved
+          .filter((r) => r && typeof r === "object")
+          .map((r) => ({ jp: String(r.jp || ""), en: String(r.en || ""), es: String(r.es || ""), fr: String(r.fr || "") }))
+          .filter((r) => r.jp.trim() || r.en.trim() || r.es.trim() || r.fr.trim());
+      } catch (_) {
+        return [];
+      }
+    }
+
+    function GlossaryPanel({ rows, onChange, activeModule, direction }) {
+      const [open, setOpen] = React.useState(false);
+      const activeLabel = GLOSSARY_LANGS.find((l) => l.key === activeModule).label;
+      const activeCount = glossaryPairs(rows, activeModule).length;
+
+      const update = (i, field, value) =>
+        onChange(rows.map((r, j) => (j === i ? { ...r, [field]: value } : r)));
+      const remove = (i) => onChange(rows.filter((_, j) => j !== i));
+      const add = () => onChange([...rows, { jp: "", en: "", es: "", fr: "" }]);
+      const toggle = () => {
+        // Opening an empty table: start with one blank row to type into.
+        if (!open && rows.length === 0) add();
+        setOpen((v) => !v);
+      };
+
+      const sans = "'Noto Sans JP', 'Hiragino Sans', sans-serif";
+      const cellInput = {
+        background: "#ffffff",
+        border: "1px solid #111111",
+        borderRadius: 2,
+        color: "#111111",
+        fontFamily: "'Noto Serif JP', 'EB Garamond', Georgia, serif",
+        fontSize: 14,
+        padding: "7px 9px",
+      };
+      // Column label. The column that will be sent (the language in use) is orange.
+      const cap = (key) => ({
+        fontFamily: "'DM Mono', 'Noto Sans JP', monospace",
+        fontSize: 9,
+        letterSpacing: 2,
+        textTransform: "uppercase",
+        marginBottom: 3,
+        color: key === activeModule ? "#E8720C" : "#111111",
+        fontWeight: key === activeModule ? 700 : 400,
+      });
+      const smallButton = {
+        background: "#ffffff",
+        border: "1px solid #111111",
+        borderRadius: 2,
+        color: "#111111",
+        cursor: "pointer",
+        fontFamily: sans,
+      };
+
+      return (
+        <div className="glossary-panel" style={{ marginTop: 10, background: "#ffffff", border: "1px solid #111111", borderRadius: 2 }}>
+          <button
+            onClick={toggle}
+            aria-expanded={open}
+            style={{
+              width: "100%",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 12,
+              background: "transparent",
+              border: "none",
+              padding: "11px 20px",
+              cursor: "pointer",
+              color: "#111111",
+              fontFamily: sans,
+              fontSize: 13,
+            }}
+          >
+            <span style={{ fontWeight: 500, letterSpacing: 2 }}>用語表</span>
+            <span style={{ fontSize: 12, color: activeCount ? "#111111" : "#666666" }}>
+              {activeCount ? `${activeLabel}：${activeCount}語を固定` : `${activeLabel}：固定なし`}
+              <span style={{ marginLeft: 10, fontSize: 9 }}>{open ? "▲" : "▼"}</span>
+            </span>
+          </button>
+
+          {open && (
+            <div style={{ padding: "2px 20px 18px" }}>
+              <div style={{ fontFamily: sans, fontSize: 12, lineHeight: 1.8, color: "#444444", marginBottom: 12 }}>
+                {direction === "world2jp"
+                  ? "入力に右の語が出てきたら、左の日本語にします。"
+                  : "原文に左の語が出てきたら、右の語で訳します。"}
+                空欄の言語は固定しません。
+                <br />
+                送るのは選択中の言語（{activeLabel}）の列だけです。このブラウザに保存されます。
+              </div>
+
+              <div className="glossary-row glossary-head">
+                <div style={cap("jp")}>日本語</div>
+                {GLOSSARY_LANGS.map((l) => (
+                  <div key={l.key} style={cap(l.key)}>{l.label}</div>
+                ))}
+                <div />
+              </div>
+
+              {rows.map((row, i) => (
+                <div className="glossary-row" key={i}>
+                  <div className="glossary-jp">
+                    <div className="glossary-cap" style={cap("jp")}>日本語</div>
+                    <input
+                      type="text"
+                      value={row.jp}
+                      onChange={(e) => update(i, "jp", e.target.value)}
+                      placeholder="日本語"
+                      style={cellInput}
+                    />
+                  </div>
+                  {GLOSSARY_LANGS.map((l) => (
+                    <div key={l.key}>
+                      <div className="glossary-cap" style={cap(l.key)}>{l.label}</div>
+                      <input
+                        type="text"
+                        value={row[l.key]}
+                        onChange={(e) => update(i, l.key, e.target.value)}
+                        placeholder={l.label}
+                        style={cellInput}
+                      />
+                    </div>
+                  ))}
+                  <button
+                    className="glossary-del"
+                    onClick={() => remove(i)}
+                    aria-label="この行を削除"
+                    title="この行を削除"
+                    style={{ ...smallButton, width: 32, height: 34, fontSize: 16, lineHeight: 1 }}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+
+              <button onClick={add} style={{ ...smallButton, marginTop: 6, padding: "7px 14px", fontSize: 12, letterSpacing: 1 }}>
+                ＋ 行を追加
+              </button>
+            </div>
+          )}
+        </div>
+      );
+    }
+
     // ── Main App ───────────────────────────────────────────────────────────
     function App() {
       const [apiKey, setApiKey] = useState(localStorage.getItem("dansho_api_key") || "");
@@ -1178,6 +1434,17 @@ Structure every response EXACTLY like this:
       const saveApiKey = (val) => {
         setApiKey(val);
         localStorage.setItem("dansho_api_key", val);
+      };
+
+      // 用語表: the rows live in state and are saved on every change.
+      const [glossary, setGlossary] = useState(loadGlossary);
+      const saveGlossary = (rows) => {
+        setGlossary(rows);
+        try {
+          localStorage.setItem(GLOSSARY_KEY, JSON.stringify(rows));
+        } catch (_) {
+          // Storage unavailable (private window, quota): the table still works until the page is closed.
+        }
       };
 
       const handleCancel = () => {
@@ -1225,11 +1492,13 @@ Structure every response EXACTLY like this:
           setElapsedTime(((Date.now() - startTime) / 1000).toFixed(1));
         }, 100);
 
-        const systemPrompt =
+        const basePrompt =
           direction === "world2jp" ? REVERSE_SYSTEM_PROMPT :
           activeModule === "en" ? ENGLISH_SYSTEM_PROMPT :
           activeModule === "es" ? SPANISH_SYSTEM_PROMPT :
           FRENCH_SYSTEM_PROMPT;
+        // The prompt text as written, followed by the additions (用語表, plain text).
+        const systemPrompt = buildSystemPrompt(basePrompt, direction, activeModule, glossary);
         const inputLangNames = { en: "English", es: "Spanish", fr: "French" };
         const messageText = direction === "world2jp"
           ? `Input language: ${inputLangNames[activeModule]}\n\n${input}`
@@ -1521,6 +1790,9 @@ Structure every response EXACTLY like this:
                 }}
               />
             </div>
+
+            {/* ── 用語表 (glossary) ── */}
+            <GlossaryPanel rows={glossary} onChange={saveGlossary} activeModule={activeModule} direction={direction} />
 
             {/* ── Error ── */}
             {error && (

@@ -1,0 +1,21 @@
+# This repository is PUBLIC, and GitHub Pages publishes every tracked file.
+# Nothing that holds an API key or any other secret may ever be committed.
+
+# Word documents (one in this folder holds an API key)
+*.docx
+*.doc
+
+# Files that commonly hold keys or other secrets
+*API key*
+*api-key*
+*api_key*
+*apikey*
+.env
+.env.*
+*.key
+*.pem
+secrets.*
+credentials.*
+
+# Local tool settings (not part of the app)
+.claude/

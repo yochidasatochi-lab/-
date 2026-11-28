@@ -823,7 +823,9 @@ Structure every response EXACTLY like this:
     // (buildSystemPrompt), in this order:
     //   1. GLOSSARY        — the author's fixed terms, from the 用語表 table
     //                        (only when it has an entry for the language in use)
-    //   2. PLAIN_TEXT_RULE — always
+    //   2. AMBIGUITY_RULE  — always: the model must list, at the end of the
+    //                        NOTE, every reading it had to choose (【読みが割れた語】)
+    //   3. PLAIN_TEXT_RULE — always
 
     const RULE_LINE = "━━━━━━━━━━━━━━━━━━━━━━";
 
@@ -863,12 +865,107 @@ Structure every response EXACTLY like this:
       ].join("\n");
     }
 
+    // AMBIGUITY_RULE: おじさん translated as "uncle" for an unrelated man, a title
+    // made singular in one language and plural in another — the model used to
+    // pick one reading and say nothing. This rule makes it report each such
+    // choice in a 【読みが割れた語】 block at the end of the NOTE (なし when there
+    // is none). ResultBlock shows that block above the translation.
+    // Two versions: the examples differ for Japanese input and for foreign input.
+    const AMBIGUITY_HEADING = "【読みが割れた語】";
+
+    const AMBIGUITY_RULE_JP2WORLD = `━━━━━━━━━━━━━━━━━━━━━━
+ADDITION TO THE [NOTE] — 【読みが割れた語】 (mandatory):
+
+Sometimes the Japanese allows more than one reading, and the text you
+were given does not settle it. Typical cases:
+· who a word refers to — おじさん / おばさん / お兄さん / お姉さん can be a
+  relative or an unrelated person; 彼 / 彼女 can be "he / she" or
+  "boyfriend / girlfriend"
+· singular or plural, including in a title
+· a person's gender, or the omitted subject of a sentence
+· the reading, spelling or order of a personal name
+
+Never settle such a point silently. Translate with the reading you judge
+most likely, then report it:
+
+· At the very end of [NOTE], immediately before [/NOTE], write
+  【読みが割れた語】 on its own line.
+· Under it, one line per point, written in Japanese:
+  - the word in the original → the reading you chose（別の読み：the reading you set aside）
+· List only points where the other reading would change the translation.
+  Most important first, five lines at most. Keep each line short: the two
+  readings, nothing more.
+· If nothing was ambiguous, write なし on the line under the heading.
+· A term fixed by the author's GLOSSARY, or settled by the text itself,
+  is not ambiguous. Do not list it.
+· This block is required for every input, however short. It does not
+  count toward the NOTE's bullet limit.
+
+Every [NOTE] therefore ends like this:
+
+[NOTE]
+- (your bullets, as specified above)
+【和訳】
+- (their Japanese translation, as specified above)
+【読みが割れた語】
+- おじさん → 他人の中年男性として訳した（別の読み：親族のおじ）
+[/NOTE]
+
+or, when nothing was ambiguous:
+
+【読みが割れた語】
+なし
+[/NOTE]`;
+
+    const AMBIGUITY_RULE_WORLD2JP = `━━━━━━━━━━━━━━━━━━━━━━
+ADDITION TO THE [NOTE] — 【読みが割れた語】 (mandatory):
+
+Sometimes the input allows more than one reading, and the text you were
+given does not settle it. Typical cases:
+· who a word refers to, or that person's gender — "partner", "friend",
+  "cousin", "they"
+· "you": one person or several, close or distant
+· a word with two possible senses, where the meaning or the joke changes
+  with the choice
+· how a personal name should be written in Japanese
+
+Never settle such a point silently. Write the Japanese with the reading
+you judge most likely, then report it:
+
+· At the very end of [NOTE], immediately before [/NOTE], write
+  【読みが割れた語】 on its own line.
+· Under it, one line per point, written in Japanese:
+  - the word in the original → the reading you chose（別の読み：the reading you set aside）
+· List only points where the other reading would change the Japanese.
+  Most important first, five lines at most. Keep each line short: the two
+  readings, nothing more.
+· If nothing was ambiguous, write なし on the line under the heading.
+· A term fixed by the author's GLOSSARY, or settled by the text itself,
+  is not ambiguous. Do not list it.
+· This block is required for every input, however short. It does not
+  count toward the NOTE's bullet limit.
+
+Every [NOTE] therefore ends like this:
+
+[NOTE]
+- (your bullets, as specified above)
+【読みが割れた語】
+- partner → 彼氏として訳した（別の読み：彼女・配偶者）
+[/NOTE]
+
+or, when nothing was ambiguous:
+
+【読みが割れた語】
+なし
+[/NOTE]`;
+
     // The complete system prompt for one request: the prompt text, untouched,
     // followed by the additions.
     function buildSystemPrompt(basePrompt, direction, lang, glossaryRows) {
       const parts = [basePrompt];
       const glossary = buildGlossaryBlock(glossaryRows, lang, direction);
       if (glossary) parts.push(glossary);
+      parts.push(direction === "world2jp" ? AMBIGUITY_RULE_WORLD2JP : AMBIGUITY_RULE_JP2WORLD);
       parts.push(PLAIN_TEXT_RULE);
       return parts.join("\n\n");
     }
@@ -1041,6 +1138,25 @@ Structure every response EXACTLY like this:
       };
     }
 
+    // Takes the 【読みが割れた語】 block out of a NOTE.
+    //   ambiguity === null → there is no such block (the model left it out)
+    //   ambiguity === ""   → the model wrote なし
+    //   otherwise          → the lines the model listed; note is the NOTE without them
+    function splitAmbiguity(note) {
+      const text = note || "";
+      const start = text.indexOf(AMBIGUITY_HEADING);
+      if (start < 0) return { note: text, ambiguity: null };
+      const after = text.slice(start + AMBIGUITY_HEADING.length);
+      // The block runs to the next 【…】 heading, or to the end of the NOTE.
+      const next = after.search(/\n[ \t]*【[^】\n]*】/);
+      const body = (next < 0 ? after : after.slice(0, next)).trim();
+      const before = text.slice(0, start).trim();
+      const tail = next < 0 ? "" : after.slice(next).trim();
+      const rest = [before, tail].filter(Boolean).join("\n");
+      const none = body === "" || /^[-・·\s]*(なし|無し|ナシ|none)[。.\s]*$/i.test(body);
+      return { note: rest, ambiguity: none ? "" : body };
+    }
+
     // How did the response end? Returns null for a normal ending. Otherwise
     // returns the message to show the user, and whether the text that did
     // arrive may be shown next to it.
@@ -1156,9 +1272,38 @@ Structure every response EXACTLY like this:
         return <div style={{ marginTop: 24 }}>{noticeBox}</div>;
       }
 
+      // 【読みが割れた語】: readings the model had to choose between. When it
+      // lists any, they are lifted out of the NOTE and shown above the
+      // translation, where they cannot be missed. なし stays in the NOTE as written.
+      const { note: noteWithoutBlock, ambiguity } = splitAmbiguity(result.note);
+      const noteText = ambiguity ? noteWithoutBlock : (result.note || "");
+      const ambiguityBox = ambiguity ? (
+        <div className="ambiguity-box" style={{
+          background: "#ffffff",
+          border: "1px solid #111111",
+          borderLeft: "6px solid #E8720C",
+          borderRadius: 3,
+          padding: "14px 20px",
+          marginBottom: 16,
+          fontFamily: "'Noto Sans JP', 'Hiragino Sans', sans-serif",
+          color: "#111111",
+        }}>
+          <div style={{ fontSize: 13, fontWeight: 700, letterSpacing: 2, marginBottom: 6 }}>
+            読みが割れた語
+          </div>
+          <div style={{ fontSize: 14, fontWeight: 500, lineHeight: 1.8, whiteSpace: "pre-wrap" }}>
+            {ambiguity}
+          </div>
+          <div style={{ fontSize: 12, color: "#666666", marginTop: 8 }}>
+            訳語を固定したい語は、用語表に登録してください。
+          </div>
+        </div>
+      ) : null;
+
       return (
         <div style={{ marginTop: 24 }}>
           {noticeBox}
+          {ambiguityBox}
 
           {/* ── TRANSLATION upper card ── */}
           <div className="result-upper" style={{
@@ -1212,7 +1357,7 @@ Structure every response EXACTLY like this:
           </div>
 
           {/* ── NOTE lower card ── */}
-          {result.note && (
+          {noteText && (
             <div className="result-lower" style={{
               background: "#ffffff",
               borderLeft: "3px solid #111111",
@@ -1231,7 +1376,7 @@ Structure every response EXACTLY like this:
                 color: "#111111",
                 whiteSpace: "pre-wrap",
               }}>
-                {result.note}
+                {noteText}
               </div>
             </div>
           )}
@@ -1497,7 +1642,8 @@ Structure every response EXACTLY like this:
           activeModule === "en" ? ENGLISH_SYSTEM_PROMPT :
           activeModule === "es" ? SPANISH_SYSTEM_PROMPT :
           FRENCH_SYSTEM_PROMPT;
-        // The prompt text as written, followed by the additions (用語表, plain text).
+        // The prompt text as written, followed by the additions
+        // (用語表, 【読みが割れた語】 rule, plain text).
         const systemPrompt = buildSystemPrompt(basePrompt, direction, activeModule, glossary);
         const inputLangNames = { en: "English", es: "Spanish", fr: "French" };
         const messageText = direction === "world2jp"

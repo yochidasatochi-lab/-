@@ -768,6 +768,15 @@ Structure every response EXACTLY like this:
     // Thinking counts toward it (and is billed) even though it is never shown.
     const MAX_TOKENS = 64000;
 
+    // PLAIN_TEXT_RULE: sent after every system prompt (all three languages and
+    // the reverse direction). The app shows the model's text exactly as it
+    // arrives, so Markdown marks such as **title** would appear on screen and
+    // be copied into the manuscript. The rule is added here, when the request
+    // is built, so that the prompt texts above stay exactly as written.
+    const PLAIN_TEXT_RULE =
+      "Output plain text only. Do not use Markdown formatting " +
+      "(no asterisks for bold or italics, no # headings).";
+
     // One request body for both paths, so their parameters cannot drift apart.
     // There is deliberately no "thinking" field: on this model thinking is
     // always on and cannot be turned off; output_config.effort sets its depth.
@@ -776,7 +785,7 @@ Structure every response EXACTLY like this:
         model: MODEL_ID,
         max_tokens: MAX_TOKENS,
         output_config: { effort: THINKING_EFFORT },
-        system: systemPrompt,
+        system: systemPrompt + "\n\n" + PLAIN_TEXT_RULE,
         messages: [{ role: "user", content: text }],
       };
       if (stream) body.stream = true;

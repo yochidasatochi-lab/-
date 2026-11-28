@@ -12,6 +12,7 @@
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { background: #F5E642; }
     @keyframes pulse { 0%, 100% { opacity: 0.3; } 50% { opacity: 1; } }
+    @keyframes thinkingSlide { 0% { transform: translateX(-100%); } 100% { transform: translateX(334%); } }
     textarea:focus { outline: none; }
     button:focus { outline: none; }
     ::-webkit-scrollbar { width: 4px; }
@@ -74,6 +75,9 @@
       }
       .progress-info > div {
         font-size: 11px !important;
+      }
+      .progress-info > .thinking-label {
+        font-size: 13px !important;
       }
       .result-upper {
         padding: 12px !important;
@@ -752,6 +756,35 @@ Structure every response EXACTLY like this:
 
     const API_URL = "https://api.anthropic.com/v1/messages";
 
+    // ── Model settings — change these three values only ────────────────────
+    // MODEL_ID: the Claude model that translates. Both request paths
+    // (streaming, and the non-streaming fallback) use this one constant.
+    const MODEL_ID = "claude-fable-5-2";
+    // THINKING_EFFORT: how deeply the model thinks before it answers.
+    // One of "low" | "medium" | "high" | "xhigh" | "max".
+    // Deeper = more careful, but slower and more expensive.
+    const THINKING_EFFORT = "high";
+    // MAX_TOKENS: hard ceiling for thinking + translation + note together.
+    // Thinking counts toward it (and is billed) even though it is never shown.
+    const MAX_TOKENS = 64000;
+
+    // One request body for both paths, so their parameters cannot drift apart.
+    // There is deliberately no "thinking" field: on this model thinking is
+    // always on and cannot be turned off; output_config.effort sets its depth.
+    function buildRequestBody(text, systemPrompt, stream) {
+      const body = {
+        model: MODEL_ID,
+        max_tokens: MAX_TOKENS,
+        output_config: { effort: THINKING_EFFORT },
+        system: systemPrompt,
+        messages: [{ role: "user", content: text }],
+      };
+      if (stream) body.stream = true;
+      return body;
+    }
+
+    // Non-streaming path (used only by browsers that cannot read a stream).
+    // Returns the text plus how the response ended.
     async function translate(text, systemPrompt, apiKey, signal = null) {
       const response = await fetch(API_URL, {
         method: "POST",
@@ -762,28 +795,33 @@ Structure every response EXACTLY like this:
           "anthropic-version": "2023-06-01",
           "anthropic-dangerous-direct-browser-access": "true",
         },
-        body: JSON.stringify({
-          model: "claude-opus-4-8",
-          max_tokens: 12000,
-          system: systemPrompt,
-          messages: [{ role: "user", content: text }],
-        }),
+        body: JSON.stringify(buildRequestBody(text, systemPrompt, false)),
       });
       if (!response.ok) {
         const err = await response.json().catch(() => ({}));
         throw new Error(err.error?.message || `HTTP ${response.status}`);
       }
       const data = await response.json();
-      return data.content?.map((b) => b.text || "").join("\n") || "Translation failed.";
+      console.log("MODEL:", data.model);
+      // Text blocks only. The response also carries thinking blocks; they are never read or shown.
+      const fullText = (data.content || [])
+        .filter((b) => b.type === "text")
+        .map((b) => b.text || "")
+        .join("");
+      return { text: fullText, stopReason: data.stop_reason || null, stopDetails: data.stop_details || null };
     }
 
     async function translateStream(text, systemPrompt, apiKey, signal, { onDelta, onComplete, onError }) {
+      // When the user pressed CANCEL, handleCancel has already reset the screen:
+      // the aborted request must not surface as an error.
+      const fail = (e, partialText = "") => { if (!signal?.aborted) onError(e, partialText); };
+
       // Fallback to non-streaming if ReadableStream not supported
       if (!window.ReadableStream || !window.TextDecoder) {
         try {
-          const raw = await translate(text, systemPrompt, apiKey, signal);
-          onComplete(raw);
-        } catch (e) { onError(e); }
+          const result = await translate(text, systemPrompt, apiKey, signal);
+          onComplete(result.text, { stopReason: result.stopReason, stopDetails: result.stopDetails });
+        } catch (e) { fail(e); }
         return;
       }
 
@@ -798,19 +836,13 @@ Structure every response EXACTLY like this:
             "anthropic-version": "2023-06-01",
             "anthropic-dangerous-direct-browser-access": "true",
           },
-          body: JSON.stringify({
-            model: "claude-opus-4-8",
-            max_tokens: 12000,
-            system: systemPrompt,
-            stream: true,
-            messages: [{ role: "user", content: text }],
-          }),
+          body: JSON.stringify(buildRequestBody(text, systemPrompt, true)),
         });
-      } catch (e) { onError(e); return; }
+      } catch (e) { fail(e); return; }
 
       if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        onError(new Error(err.error?.message || `HTTP ${response.status}`));
+        fail(new Error(err.error?.message || `HTTP ${response.status}`));
         return;
       }
 
@@ -818,6 +850,8 @@ Structure every response EXACTLY like this:
       const decoder = new TextDecoder();
       let fullText = "";
       let buffer = "";
+      let stopReason = null;   // how the response ended (arrives in message_delta)
+      let stopDetails = null;  // extra detail when the model declined
 
       try {
         while (true) {
@@ -830,24 +864,38 @@ Structure every response EXACTLY like this:
             if (!line.startsWith('data: ')) continue;
             const data = line.slice(6).trim();
             if (!data || data === '[DONE]') continue;
-            try {
-              const event = JSON.parse(data);
-              if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
-                fullText += event.delta.text;
-                onDelta(event.delta.text, fullText);
-              } else if (event.type === 'message_stop') {
-                onComplete(fullText);
-                return;
-              }
-            } catch (_) {}
+            let event;
+            try { event = JSON.parse(data); } catch (_) { continue; }
+            if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
+              // Only text reaches the screen. Thinking arrives as other delta
+              // types (thinking_delta, signature_delta) and is skipped here.
+              fullText += event.delta.text;
+              onDelta(event.delta.text, fullText);
+            } else if (event.type === 'message_start') {
+              console.log("MODEL:", event.message?.model);
+            } else if (event.type === 'message_delta') {
+              if (event.delta?.stop_reason) stopReason = event.delta.stop_reason;
+              const details = event.delta?.stop_details || event.stop_details;
+              if (details) stopDetails = details;
+            } else if (event.type === 'error') {
+              // The API can report an error in the middle of a stream (e.g. overloaded).
+              reader.cancel().catch(() => {});
+              fail(new Error(event.error?.message || "ストリームの途中でエラーが発生しました。"), fullText);
+              return;
+            } else if (event.type === 'message_stop') {
+              onComplete(fullText, { stopReason, stopDetails });
+              return;
+            }
           }
         }
       } catch (e) {
-        reader.cancel();
-        onError(e);
+        reader.cancel().catch(() => {});
+        fail(e, fullText);
         return;
       }
-      onComplete(fullText);
+      // The stream closed without a final message_stop event.
+      if (stopReason) onComplete(fullText, { stopReason, stopDetails });
+      else fail(new Error("通信が途中で切れました。"), fullText);
     }
 
     function parseOutput(raw) {
@@ -871,6 +919,58 @@ Structure every response EXACTLY like this:
       }
       // Last resort: show full text as translation
       return { translation: raw.trim(), note: "" };
+    }
+
+    // For a response that stopped early: keep what is readable, drop bare tags.
+    function parsePartial(raw) {
+      const parsed = parseOutput(raw);
+      let note = parsed.note;
+      if (!note) {
+        const openNote = raw.match(/\[NOTE\]([\s\S]*)$/i);
+        if (openNote) note = openNote[1].trim();
+      }
+      return {
+        translation: parsed.translation.replace(/\[\/?(?:TRANSLATION|NOTE)\]/gi, "").trim(),
+        note,
+      };
+    }
+
+    // How did the response end? Returns null for a normal ending. Otherwise
+    // returns the message to show the user, and whether the text that did
+    // arrive may be shown next to it.
+    function describeEnding(stopReason, stopDetails, rawText) {
+      const hasText = !!rawText.trim();
+      if (stopReason === "end_turn" || stopReason === "stop_sequence") {
+        return hasText ? null : { message: "モデルは何も書かずに終了しました。もう一度お試しください。", showPartial: false };
+      }
+      if (stopReason === "refusal") {
+        // The model (or its safety check) declined. Text that arrived before
+        // the refusal is incomplete by definition, so it is not shown.
+        const lines = ["モデルが翻訳を断りました。"];
+        if (stopDetails?.category) lines.push(`分類: ${stopDetails.category}`);
+        if (stopDetails?.explanation) lines.push(`モデル側の説明: ${stopDetails.explanation}`);
+        if (hasText) lines.push("途中まで出ていた訳文は、完成したものではないため表示していません。");
+        return { message: lines.join("\n"), showPartial: false };
+      }
+      if (stopReason === "max_tokens" || stopReason === "model_context_window_exceeded") {
+        const limit = stopReason === "max_tokens"
+          ? `上限（MAX_TOKENS = ${MAX_TOKENS}）`
+          : "モデルが一度に扱える長さの上限";
+        if (!hasText) {
+          return { message: `${limit}に達して途中で切れました。\n考える段階で上限を使い切り、訳文はまだ出ていません。`, showPartial: false };
+        }
+        const translationDone = /\[\/TRANSLATION\]/i.test(rawText);
+        return {
+          message: translationDone
+            ? `${limit}に達して途中で切れました。\n訳文は最後まで出ていますが、NOTE が途中までです。`
+            : `${limit}に達して途中で切れました。\n下の訳文は途中までです。`,
+          showPartial: true,
+        };
+      }
+      return {
+        message: `応答が通常とは違う形で終わりました（stop_reason: ${stopReason || "不明"}）。` + (hasText ? "\n下の訳文は途中までの可能性があります。" : ""),
+        showPartial: true,
+      };
     }
 
     // ── Flag SVGs ──────────────────────────────────────────────────────────
@@ -925,8 +1025,34 @@ Structure every response EXACTLY like this:
         color: "#111111",
       };
 
+      // Shown when the response did not end normally (declined, cut off, connection lost).
+      const noticeBox = result.notice ? (
+        <div className="end-notice" style={{
+          background: "#ffffff",
+          border: "1px solid #111111",
+          borderLeft: "6px solid #E8720C",
+          borderRadius: 3,
+          padding: "14px 20px",
+          marginBottom: 16,
+          fontFamily: "'Noto Sans JP', 'Hiragino Sans', sans-serif",
+          fontSize: 14,
+          fontWeight: 500,
+          lineHeight: 1.8,
+          color: "#111111",
+          whiteSpace: "pre-wrap",
+        }}>
+          {result.notice}
+        </div>
+      ) : null;
+
+      // Nothing to show except the message (for example, the model declined).
+      if (!result.translation && !result.note) {
+        return <div style={{ marginTop: 24 }}>{noticeBox}</div>;
+      }
+
       return (
         <div style={{ marginTop: 24 }}>
+          {noticeBox}
 
           {/* ── TRANSLATION upper card ── */}
           <div className="result-upper" style={{
@@ -1019,6 +1145,9 @@ Structure every response EXACTLY like this:
       const [direction, setDirection] = useState("jp2world");
       const [revResult, setRevResult] = useState(null);
       const [loading, setLoading] = useState(false);
+      // true from the moment a request is sent until the first text arrives
+      // (the model is thinking; nothing can be shown yet)
+      const [thinking, setThinking] = useState(false);
       const [error, setError] = useState("");
       const [progress, setProgress] = useState(0);
       const [progressVisible, setProgressVisible] = useState(false);
@@ -1029,6 +1158,13 @@ Structure every response EXACTLY like this:
       const [cancelled, setCancelled] = useState(false);
       const streamTimerRef = useRef(null);
       const abortControllerRef = useRef(null);
+      // Timers that fade the progress bar out after a run. They must not fire
+      // into the next run, or its bar (and the 考え中… status) would vanish.
+      const fadeTimersRef = useRef([]);
+      const clearFadeTimers = () => {
+        fadeTimersRef.current.forEach(clearTimeout);
+        fadeTimersRef.current = [];
+      };
 
       const saveApiKey = (val) => {
         setApiKey(val);
@@ -1040,7 +1176,9 @@ Structure every response EXACTLY like this:
           abortControllerRef.current.abort();
         }
         clearInterval(streamTimerRef.current);
+        clearFadeTimers();
         setLoading(false);
+        setThinking(false);
         setStreamingText("");
         setProgressVisible(false);
         setProgress(0);
@@ -1057,6 +1195,7 @@ Structure every response EXACTLY like this:
         setCancelled(false);
         abortControllerRef.current = new AbortController();
         setLoading(true);
+        setThinking(true);
         if (direction === "world2jp") {
           setRevResult(null);
         } else {
@@ -1067,6 +1206,7 @@ Structure every response EXACTLY like this:
         setStreamingText("");
         setStreamTokens(0);
         setElapsedTime("0.0");
+        clearFadeTimers();
         setProgressVisible(true);
         setProgressOpacity(1);
         setProgress(0);
@@ -1087,10 +1227,19 @@ Structure every response EXACTLY like this:
           : input;
         console.log(`${direction} / ${activeModule.toUpperCase()} SYSTEM PROMPT:`, systemPrompt);
         let tokenCount = 0;
+        let endedOk = true; // false when the model declined, was cut off, or an error occurred
+
+        const storeResult = (parsed) => {
+          if (direction === "world2jp") setRevResult(parsed);
+          else if (activeModule === "en") setEnResult(parsed);
+          else if (activeModule === "es") setEsResult(parsed);
+          else setFrResult(parsed);
+        };
 
         try {
           await translateStream(messageText, systemPrompt, apiKey, abortControllerRef.current.signal, {
             onDelta: (_delta, fullText) => {
+              setThinking(false); // the first text has arrived — thinking is over
               // Show only translation content — strip [NOTE] block and bare tags
               const transMatch = fullText.match(/\[TRANSLATION\]([\s\S]*?)(?:\[\/TRANSLATION\]|$)/i);
               const noteIdx = fullText.search(/\[NOTE\]/i);
@@ -1107,22 +1256,40 @@ Structure every response EXACTLY like this:
               setStreamTokens(tokenCount);
               setProgress(Math.min((tokenCount / 800) * 100, 95));
             },
-            onComplete: (fullText) => {
+            onComplete: (fullText, meta = {}) => {
               console.log("RAW RESPONSE:", fullText);
-              const parsed = parseOutput(fullText);
+              console.log("STOP REASON:", meta.stopReason, meta.stopDetails || "");
+              // Did the response end normally, or was it declined / cut off?
+              const ending = describeEnding(meta.stopReason, meta.stopDetails, fullText);
+              let parsed;
+              if (!ending) {
+                parsed = parseOutput(fullText);
+              } else {
+                endedOk = false;
+                parsed = ending.showPartial ? parsePartial(fullText) : { translation: "", note: "" };
+                parsed.notice = ending.message;
+              }
               console.log("PARSED:", parsed);
-              if (direction === "world2jp") setRevResult(parsed);
-              else if (activeModule === "en") setEnResult(parsed);
-              else if (activeModule === "es") setEsResult(parsed);
-              else setFrResult(parsed);
+              storeResult(parsed);
               setStreamingText("");
             },
-            onError: (e) => {
-              setError(e.message || "エラーが発生しました。");
+            onError: (e, partialText = "") => {
+              endedOk = false;
+              setStreamingText("");
+              const message = e.message || "エラーが発生しました。";
+              if (partialText.trim()) {
+                // Keep what arrived, but say clearly that it is not complete.
+                const parsed = parsePartial(partialText);
+                parsed.notice = `エラーのため途中で止まりました（${message.replace(/。$/, "")}）。\n下の訳文は途中までです。`;
+                storeResult(parsed);
+              } else {
+                setError(message);
+              }
             },
           });
         } catch (e) {
           if (e.name !== "AbortError") {
+            endedOk = false;
             setError(e.message || "エラーが発生しました。");
           }
           // AbortError: UI already reset by handleCancel — do nothing
@@ -1134,16 +1301,18 @@ Structure every response EXACTLY like this:
         if (abortControllerRef.current?.signal.aborted) return;
 
         setLoading(false);
-        setProgress(100);
-        setTimeout(() => {
+        setThinking(false);
+        // Fill the bar only when the translation really finished.
+        if (endedOk) setProgress(100);
+        fadeTimersRef.current.push(setTimeout(() => {
           setProgressOpacity(0);
-          setTimeout(() => {
+          fadeTimersRef.current.push(setTimeout(() => {
             setProgressVisible(false);
             setProgress(0);
             setStreamTokens(0);
             setElapsedTime("0.0");
-          }, 500);
-        }, 500);
+          }, 500));
+        }, 500));
       };
 
       const modules = [
@@ -1422,22 +1591,39 @@ Structure every response EXACTLY like this:
             {/* ── Progress bar ── */}
             {progressVisible && (
               <div style={{ marginTop: 16, opacity: progressOpacity, transition: "opacity 0.5s" }}>
-                <div style={{ width: "100%", height: 3, background: "#e0e0e0", borderRadius: 2 }}>
-                  <div style={{
-                    width: `${progress}%`,
-                    height: "100%",
-                    background: activeModuleMeta.borderColor,
-                    borderRadius: 2,
-                    transition: progress >= 100 ? "width 0.3s ease" : "none",
-                  }} />
+                <div style={{ width: "100%", height: 3, background: "#e0e0e0", borderRadius: 2, overflow: "hidden" }}>
+                  {thinking ? (
+                    /* No text yet, so there is nothing to measure: show movement, not a percentage. */
+                    <div style={{
+                      width: "30%",
+                      height: "100%",
+                      background: activeModuleMeta.borderColor,
+                      borderRadius: 2,
+                      animation: "thinkingSlide 1.4s ease-in-out infinite",
+                    }} />
+                  ) : (
+                    <div style={{
+                      width: `${progress}%`,
+                      height: "100%",
+                      background: activeModuleMeta.borderColor,
+                      borderRadius: 2,
+                      transition: progress >= 100 ? "width 0.3s ease" : "none",
+                    }} />
+                  )}
                 </div>
                 {loading && (
                   <div className="progress-info" style={{ display: "flex", justifyContent: "center", alignItems: "center", gap: 16, marginTop: 8 }}>
-                    <div style={{ ...monoLabel, fontSize: 9, letterSpacing: 3 }}>
-                      Translating...
-                    </div>
+                    {thinking ? (
+                      <div className="thinking-label" style={{ fontFamily: "'Noto Sans JP', 'Hiragino Sans', sans-serif", fontSize: 13, fontWeight: 500, letterSpacing: 2, color: "#111111" }}>
+                        考え中…
+                      </div>
+                    ) : (
+                      <div style={{ ...monoLabel, fontSize: 9, letterSpacing: 3 }}>
+                        Translating...
+                      </div>
+                    )}
                     <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 9, letterSpacing: 1, color: "#666666" }}>
-                      {streamTokens} tokens · {elapsedTime}s
+                      {thinking ? `${elapsedTime}s` : `${streamTokens} tokens · ${elapsedTime}s`}
                     </div>
                   </div>
                 )}

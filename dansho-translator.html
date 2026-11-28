@@ -821,13 +821,43 @@ Structure every response EXACTLY like this:
     // The prompt texts above are never edited. The pieces below are joined to
     // the end of the chosen prompt at the moment a request is sent
     // (buildSystemPrompt), in this order:
-    //   1. GLOSSARY        — the author's fixed terms, from the 用語表 table
+    //   1. SCREEN_RULE     — Japanese → English / Español / Français only:
+    //                        translate like a film or drama, never explain,
+    //                        funny first
+    //   2. GLOSSARY        — the author's fixed terms, from the 用語表 table
     //                        (only when it has an entry for the language in use)
-    //   2. AMBIGUITY_RULE  — always: the model must list, at the end of the
+    //   3. AMBIGUITY_RULE  — always: the model must list, at the end of the
     //                        NOTE, every reading it had to choose (【読みが割れた語】)
-    //   3. PLAIN_TEXT_RULE — always
+    //   4. PLAIN_TEXT_RULE — always
 
     const RULE_LINE = "━━━━━━━━━━━━━━━━━━━━━━";
+
+    // SCREEN_RULE: the author's translation policy, in the author's own words
+    // 「説明過ぎない」「映画やドラマの訳し方」「面白さを優先」. The first real
+    // run gave "some middle-aged bloke I didn't know" and "the uncle who's my
+    // mother's younger brother": correct, and explained. Nothing in the
+    // prompts said not to explain.
+    // Not sent in the reverse direction (世界 → JP): that prompt already tells
+    // the model to rebuild the laugh in Japanese.
+    // Lesson from the 【読みが割れた語】 example: the model copies examples. The
+    // Japanese words named below therefore carry no translation.
+    const SCREEN_RULE = `━━━━━━━━━━━━━━━━━━━━━━
+SCREEN RULE — SET BY THE AUTHOR:
+
+Translate the way a film or a TV drama is subtitled or dubbed, not the
+way a novel is annotated. Every line has to land the first time it is
+read. Funny comes first.
+
+· Never explain inside the translation. What the Japanese only implies —
+  a person's age, how two people are related, what a custom is — stays
+  implied. Say what a native speaker would say in that moment, and stop.
+· A word from Japanese life (お年玉, チューハイ, コンビニ) gets the plainest
+  word a viewer understands at once. Never a definition, never a gloss.
+· When accurate and funny pull apart, choose funny: rebuild the line so
+  the laugh lands in the target language.
+· Limits: keep who does what to whom. Add no events, facts or jokes that
+  are not in the original. Where the original is not joking, do not make
+  it joke. The story stays in Japan.`;
 
     // PLAIN_TEXT_RULE: the app shows the model's text exactly as it arrives,
     // so Markdown marks such as **title** would appear on screen and be copied
@@ -962,10 +992,12 @@ or, when nothing was ambiguous:
     // The complete system prompt for one request: the prompt text, untouched,
     // followed by the additions.
     function buildSystemPrompt(basePrompt, direction, lang, glossaryRows) {
+      const reverse = direction === "world2jp";
       const parts = [basePrompt];
+      if (!reverse) parts.push(SCREEN_RULE);
       const glossary = buildGlossaryBlock(glossaryRows, lang, direction);
       if (glossary) parts.push(glossary);
-      parts.push(direction === "world2jp" ? AMBIGUITY_RULE_WORLD2JP : AMBIGUITY_RULE_JP2WORLD);
+      parts.push(reverse ? AMBIGUITY_RULE_WORLD2JP : AMBIGUITY_RULE_JP2WORLD);
       parts.push(PLAIN_TEXT_RULE);
       return parts.join("\n\n");
     }
@@ -1643,7 +1675,7 @@ or, when nothing was ambiguous:
           activeModule === "es" ? SPANISH_SYSTEM_PROMPT :
           FRENCH_SYSTEM_PROMPT;
         // The prompt text as written, followed by the additions
-        // (用語表, 【読みが割れた語】 rule, plain text).
+        // (screen rule, 用語表, 【読みが割れた語】 rule, plain text).
         const systemPrompt = buildSystemPrompt(basePrompt, direction, activeModule, glossary);
         const inputLangNames = { en: "English", es: "Spanish", fr: "French" };
         const messageText = direction === "world2jp"

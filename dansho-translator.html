@@ -838,9 +838,9 @@ Structure every response EXACTLY like this:
 
     // ── 字幕モード (subtitle mode) prompt ────────────────────────────────────
     // The system prompt for 字幕モード: spoken Japanese comedy → British English
-    // subtitle cards. It is sent exactly as written here. None of the 文章モード
-    // additions (screen rule, 用語表, 【読みが割れた語】 rule, plain-text rule) are
-    // joined to it.
+    // subtitle cards. It is sent exactly as written here, followed only by
+    // SUBTITLE_HOUSE_STYLE (defined after it). None of the 文章モード additions
+    // (screen rule, 用語表, 【読みが割れた語】 rule, plain-text rule) are joined to it.
     // Its section "7. ETHICS" is the ETHICS section of ENGLISH_SYSTEM_PROMPT,
     // from the heading line to the last bullet, copied character for character.
     // If that section is ever changed above, change it here too.
@@ -1102,6 +1102,76 @@ judged was meant. If none: なし
 【ひとこと】 the one decision that mattered most in this segment, in one or
 two lines.
 [/NOTE]`;
+    // ── DANSHO の型 (house style for 字幕モード) ─────────────────────────────
+    // "DANSHO is one translator": the same conventions and the same reading
+    // of the author's humour, whichever depth (Fast / Normal / Intelligence)
+    // and therefore whichever model does the work. It is joined to the end of
+    // SUBTITLE_PROMPT_EN every time a request is sent — the author never has
+    // to type or send it. Kept apart from the prompt so that the prompt can be
+    // replaced by a newer version without losing these points.
+    //   NOTATION  — standard English subtitling practice, as the author asked;
+    //               numbers always as digits (the author's choice).
+    //   THE MOVES — how the author's comedy works, drawn from ten of the
+    //               author's own stage scripts (read for the sense of humour
+    //               only; nothing is quoted from them here), and how to land
+    //               each move for viewers abroad.
+    // This text is public (the page's source can be read by anyone).
+    // Still to come, once there is real material: what is particular to
+    // unscripted location shoots and video segments.
+    const SUBTITLE_HOUSE_STYLE = `━━ 10. DANSHO HOUSE STYLE ━━
+DANSHO is one translator with one voice. The points below are fixed by the
+author. They hold for every segment and every speaker.
+
+NOTATION — standard English subtitling practice:
+· Numbers: always digits (2, 16, 100). A number stays a word only inside a
+  fixed expression (no one, one of us).
+· Exclamation marks: only for a shout or for real surprise, one at a time
+  ("?!" for a shocked question). Do not carry them over one for one from
+  the Japanese.
+
+HOW THIS AUTHOR'S COMEDY WORKS:
+His laughs come from a small number of moves. Learn to recognise each one —
+in a script, and just as much in unscripted talk, where it turns up as a
+reaction or a bit of banter — and land it the way English-language comedy
+does. Never add a move that is not there.
+
+1. A grand frame around a trivial thing. Epic, official or solemn language
+   about something petty. Keep the frame completely straight, in full
+   mock-heroic or mock-official English. The gap is the joke. Do not wink.
+2. Polite words, outrageous content. Someone asks for something absurd,
+   rude or filthy in perfectly polite Japanese. The politeness is the joke:
+   the English stays just as polite, calm and correct (a "Please" stays a
+   "Please"). Never turn it into a blunt order.
+3. Repeat, raise, betray. The same beat returns, a notch higher each time,
+   and the last line overturns it. Identical wording on every return. The
+   overturning line is the shortest line in the piece.
+4. The cool bystander. While the others shout, one person says a short,
+   flat thing. Keep it short and flat: no exclamation mark, no intensifier.
+5. Kindness and cruelty change places. A warm scene ends on a cold line, or
+   a cruel one shows a heart. Do not soften the turn, and do not signal
+   that it is coming.
+6. The body, said plainly and in earnest. Sex and bodily facts are stated
+   as facts by people who mean them. Use the plain word: not a euphemism,
+   not a snigger.
+7. Naming. A nickname or a made-up term is itself the gag. Coin an English
+   one with the same absurd dignity, capitalise it like a title, and use
+   it identically every time. Never explain it.
+8. A real name as the punchline: a shop, a celebrity, an internet word.
+   The viewer must be able to place it at once. Keep the name and add two
+   or three plain words, or generalise it. Never leave an unknown bare
+   name on the punch.
+9. Sadness under the joke. Loneliness, memory, the person being laughed at.
+   Translate those lines straight. Do not decorate them with jokes.
+
+These moves decide close calls. When two renderings are both correct,
+choose the one that protects the move.`;
+
+    // What 字幕モード sends as its system prompt: the prompt as written, then
+    // the house style.
+    function buildSubtitleSystemPrompt() {
+      return SUBTITLE_PROMPT_EN + "\n\n" + SUBTITLE_HOUSE_STYLE;
+    }
+
     const API_URL = "https://api.anthropic.com/v1/messages";
 
     // ── Model settings — change these three values only ────────────────────
@@ -2737,7 +2807,7 @@ or, when nothing was ambiguous:
         let endedOk = true; // false when the model declined, was cut off, or an error occurred
 
         try {
-          await translateStream(messageText, SUBTITLE_PROMPT_EN, apiKey, abortControllerRef.current.signal, {
+          await translateStream(messageText, buildSubtitleSystemPrompt(), apiKey, abortControllerRef.current.signal, {
             onDelta: (_delta, fullText) => {
               setThinking(false); // the first text has arrived — thinking is over
               // Only a count is shown while the response arrives: 字幕を作成中…（N枚）

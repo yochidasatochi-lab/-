@@ -1793,6 +1793,13 @@ or, when nothing was ambiguous:
         .join("\n\n");
     }
 
+    // 「日本語を全部コピー」: the Japanese as it was numbered — every source line
+    // once, in order, without line numbers or time labels. For text that was
+    // typed straight into the app and so exists nowhere else.
+    function allJapaneseText(lines) {
+      return lines.map((l) => l.text).join("\n");
+    }
+
     // 「対訳を全部コピー」: for each card its number and time label, then
     // 元：Japanese and EN：English. A CUT card gives （カット：reason）.
     function allBilingualText(cards, lines) {
@@ -2227,9 +2234,29 @@ or, when nothing was ambiguous:
         }).catch(() => {});
       };
 
+      // 元 COPY: the Japanese of this card (its source lines, without the 1/2 mark).
+      const [copiedSource, setCopiedSource] = React.useState(false);
+      const handleCopySource = () => {
+        navigator.clipboard.writeText(rows.map((row) => row.text).join("\n")).then(() => {
+          setCopiedSource(true);
+          setTimeout(() => setCopiedSource(false), 1500);
+        }).catch(() => {});
+      };
+
       const sans = "'Noto Sans JP', 'Hiragino Sans', sans-serif";
       const mono = "'DM Mono', monospace";
       const small = { fontFamily: sans, fontSize: 12, lineHeight: 1.7, color: "#444444", whiteSpace: "pre-wrap" };
+      const copyButton = {
+        background: "#ffffff",
+        border: "1px solid #111111",
+        color: "#111111",
+        fontFamily: "'DM Mono', 'Noto Sans JP', monospace",
+        fontSize: 9,
+        letterSpacing: 2,
+        padding: "5px 12px",
+        cursor: "pointer",
+        borderRadius: 2,
+      };
 
       return (
         <div className="subtitle-card" style={{
@@ -2263,22 +2290,12 @@ or, when nothing was ambiguous:
               </span>
             ))}
             <span style={{ flex: 1 }} />
+            {/* 元 COPY copies the Japanese; COPY copies the English. */}
+            <button className="copy-btn copy-source" onClick={handleCopySource} style={copyButton}>
+              {copiedSource ? "COPIED" : "元 COPY"}
+            </button>
             {!isCut && (
-              <button
-                className="copy-btn"
-                onClick={handleCopy}
-                style={{
-                  background: "#ffffff",
-                  border: "1px solid #111111",
-                  color: "#111111",
-                  fontFamily: mono,
-                  fontSize: 9,
-                  letterSpacing: 2,
-                  padding: "5px 12px",
-                  cursor: "pointer",
-                  borderRadius: 2,
-                }}
-              >
+              <button className="copy-btn" onClick={handleCopy} style={copyButton}>
                 {copied ? "COPIED" : "COPY"}
               </button>
             )}
@@ -2336,7 +2353,10 @@ or, when nothing was ambiguous:
       const [copiedAll, setCopiedAll] = React.useState("");
 
       const copyAll = (kind) => {
-        const text = kind === "en" ? allEnglishText(result.cards) : allBilingualText(result.cards, result.lines);
+        const text =
+          kind === "en" ? allEnglishText(result.cards) :
+          kind === "jp" ? allJapaneseText(result.lines) :
+          allBilingualText(result.cards, result.lines);
         navigator.clipboard.writeText(text).then(() => {
           setCopiedAll(kind);
           setTimeout(() => setCopiedAll(""), 1500);
@@ -2439,6 +2459,9 @@ or, when nothing was ambiguous:
           <div className="subtitle-copy-all" style={{ display: "flex", gap: 10, marginBottom: 16 }}>
             <button onClick={() => copyAll("en")} style={bigButton}>
               {copiedAll === "en" ? "コピーしました" : "英語を全部コピー"}
+            </button>
+            <button onClick={() => copyAll("jp")} style={bigButton}>
+              {copiedAll === "jp" ? "コピーしました" : "日本語を全部コピー"}
             </button>
             <button onClick={() => copyAll("both")} style={bigButton}>
               {copiedAll === "both" ? "コピーしました" : "対訳を全部コピー"}

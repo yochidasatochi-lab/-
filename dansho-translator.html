@@ -1181,6 +1181,12 @@ choose the one that protects the move.`;
     //              language, taken from that language's 文章モード prompt
     //   promptSwaps / houseSwaps — further pairs [English wording, what
     //              stands in its place]
+    // Notation follows each language's own subtitling standard, as English
+    // follows the English one (checked against the Netflix timed text style
+    // guides for Spanish and for French, 2026-12-03): Spanish never joins
+    // ¿ and ¡ on one sentence; French puts a space before ? and ! and keeps
+    // accents on capitals; both mark a line cut short with three dots, not
+    // with a dash. Numbers as digits is the author's own rule in all three.
     // When the page loads, every exchange is checked: the English wording
     // must be found exactly once. If one is not (the English prompt was
     // edited), that language is switched off in 字幕モード instead of being
@@ -1219,13 +1225,15 @@ informal address by default (not vos).
           ["into British English subtitles for video.", "into Latin American Spanish subtitles for video."],
           ["· Never swap it for a British or American name.", "· Never swap it for a Spanish or Latin American name."],
           ["into a British regional one.", "into the accent of one Spanish-speaking country."],
+          ["trailing off; a dash for a line cut short.", "trailing off, and for a line cut short."],
         ],
         houseSwaps: [
           ["NOTATION — standard English subtitling practice:", "NOTATION — standard Spanish subtitling practice:"],
           [`A number stays a word only inside a
   fixed expression (no one, one of us).`, `The article un / una is not a number
   and stays a word. So does a number inside a fixed expression.`],
-          [`("?!" for a shocked question)`, `(always opened and closed: ¡…! and ¿…?; ¿¡…!? for a shocked question)`],
+          [`("?!" for a shocked question)`, `(always opened and closed: ¡…! and ¿…?; a shocked question takes one
+  pair or the other, never both)`],
           ["land it the way English-language comedy", "land it the way Spanish-language comedy"],
           ["mock-heroic or mock-official English.", "mock-heroic or mock-official Spanish."],
           [`the English stays just as polite, calm and correct (a "Please" stays a
@@ -1252,7 +1260,8 @@ across the French-speaking world. Not academic, not journalistic.
   than clinical vocabulary.
 · Spoken French. No subtitlese, no translationese, no Japanese or English
   sentence shapes carried over.
-· French punctuation: a space before ? ! : and ;
+· French punctuation: a space before ? and !, a space on both sides of a
+  colon, no semicolons. Capital letters keep their accents (É, À, Ç).
 · Honorifics (-san, -kun, -chan, senpai, sensei): drop them unless the
   relationship or the joke depends on them.
 · Japanese words international viewers already know (ramen, konbini, onsen,
@@ -1262,13 +1271,15 @@ across the French-speaking world. Not academic, not journalistic.
           ["into British English subtitles for video.", "into French subtitles for video."],
           ["· Never swap it for a British or American name.", "· Never swap it for a French name."],
           ["into a British regional one.", "into a French regional one."],
+          ["trailing off; a dash for a line cut short.", "trailing off, and for a line cut short."],
         ],
         houseSwaps: [
           ["NOTATION — standard English subtitling practice:", "NOTATION — standard French subtitling practice:"],
           [`A number stays a word only inside a
   fixed expression (no one, one of us).`, `The article un / une is not a number
   and stays a word. So does a number inside a fixed expression.`],
-          [`("?!" for a shocked question)`, `(with the space French puts before ! and ?; "?!" for a shocked question)`],
+          [`("?!" for a shocked question)`, `(with the space French puts before ! and ?; "?!" for a shocked
+  question)`],
           ["land it the way English-language comedy", "land it the way French-language comedy"],
           ["mock-heroic or mock-official English.", "mock-heroic or mock-official French."],
           [`the English stays just as polite, calm and correct (a "Please" stays a

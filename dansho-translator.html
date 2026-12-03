@@ -125,6 +125,28 @@
       .glossary-cap {
         display: block !important;
       }
+      /* 字幕モード on a phone */
+      .memo-box textarea {
+        height: 104px !important;
+      }
+      .memo-clear {
+        min-height: 44px !important;
+        padding: 0 14px !important;
+      }
+      .subtitle-copy-all {
+        flex-direction: column !important;
+      }
+      .subtitle-copy-all button {
+        width: 100% !important;
+        min-height: 48px !important;
+        font-size: 14px !important;
+      }
+      .subtitle-card {
+        padding: 12px 14px 14px !important;
+      }
+      .subtitle-en {
+        font-size: 20px !important;
+      }
     }
 
     /* 用語表 on a narrow phone: one field per line, its label to the left */
@@ -2125,6 +2147,250 @@ or, when nothing was ambiguous:
       );
     }
 
+    // ── 字幕モード: one card ─────────────────────────────────────────────────
+    // Number and time label · chips · COPY · 元 (the Japanese, from the app's
+    // own numbered copy) · the English, large · 英語の意味 / 理由 when given.
+    // A CUT card shows the Japanese, its chip and the reason, and has no COPY.
+    function SubtitleCard({ card, lineByNumber }) {
+      const [copied, setCopied] = React.useState(false);
+      const isCut = isCutBlock(card);
+      const rows = cardSourceRows(card, lineByNumber);
+      const time = cardTimeLabel(card, lineByNumber);
+      const chips = card.tags.filter((tag) => SUBTITLE_CHIP_LABELS[tag]).map((tag) => SUBTITLE_CHIP_LABELS[tag]);
+      if (!isCut && isLongCard(card)) chips.push("長め");
+
+      const handleCopy = () => {
+        // The English only, with its line break.
+        navigator.clipboard.writeText(card.en.join("\n")).then(() => {
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1500);
+        }).catch(() => {});
+      };
+
+      const sans = "'Noto Sans JP', 'Hiragino Sans', sans-serif";
+      const mono = "'DM Mono', monospace";
+      const small = { fontFamily: sans, fontSize: 12, lineHeight: 1.7, color: "#444444", whiteSpace: "pre-wrap" };
+
+      return (
+        <div className="subtitle-card" style={{
+          background: "#ffffff",
+          border: "1px solid #111111",
+          borderRadius: 3,
+          padding: "14px 20px 16px",
+          marginBottom: 10,
+        }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
+            <span className="subtitle-card-number" style={{ fontFamily: mono, fontSize: 12, fontWeight: 700, letterSpacing: 1, color: "#111111" }}>
+              {card.number}
+            </span>
+            {time && (
+              <span className="subtitle-card-time" style={{ fontFamily: mono, fontSize: 11, letterSpacing: 1, color: "#666666" }}>
+                {time}
+              </span>
+            )}
+            {chips.map((chip) => (
+              <span key={chip} className="subtitle-chip" style={{
+                fontFamily: sans,
+                fontSize: 11,
+                lineHeight: 1,
+                padding: "4px 8px",
+                border: "1px solid #111111",
+                borderRadius: 10,
+                color: "#111111",
+                background: chip === "長め" ? "#F5E642" : "#ffffff",
+              }}>
+                {chip}
+              </span>
+            ))}
+            <span style={{ flex: 1 }} />
+            {!isCut && (
+              <button
+                className="copy-btn"
+                onClick={handleCopy}
+                style={{
+                  background: "#ffffff",
+                  border: "1px solid #111111",
+                  color: "#111111",
+                  fontFamily: mono,
+                  fontSize: 9,
+                  letterSpacing: 2,
+                  padding: "5px 12px",
+                  cursor: "pointer",
+                  borderRadius: 2,
+                }}
+              >
+                {copied ? "COPIED" : "COPY"}
+              </button>
+            )}
+          </div>
+
+          <div className="subtitle-source" style={{ ...small, display: "flex", gap: 10, fontSize: 13 }}>
+            <span style={{ flexShrink: 0, fontWeight: 700, color: "#111111" }}>元</span>
+            <div>
+              {rows.map((row, i) => (
+                <div key={i}>
+                  {row.text}
+                  {row.part && <span style={{ color: "#666666" }}>（{row.part}）</span>}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {!isCut && (
+            <div className="subtitle-en" style={{
+              fontFamily: "'EB Garamond', Georgia, serif",
+              fontSize: 22,
+              fontWeight: 600,
+              lineHeight: 1.45,
+              color: "#111111",
+              whiteSpace: "pre-wrap",
+              marginTop: 10,
+              borderLeft: "2px solid #111111",
+              paddingLeft: 14,
+            }}>
+              {/* One block per subtitle line. The hanging indent shows, on a narrow
+                  screen, which breaks are real and which are only the screen wrapping. */}
+              {card.en.map((line, i) => (
+                <div key={i} style={{ paddingLeft: "0.8em", textIndent: "-0.8em" }}>{line}</div>
+              ))}
+            </div>
+          )}
+
+          {card.jp && (
+            <div className="subtitle-jp" style={{ ...small, marginTop: 10 }}>英語の意味：{card.jp}</div>
+          )}
+          {card.why && (
+            <div className="subtitle-why" style={{ ...small, marginTop: card.jp ? 2 : 10 }}>理由：{card.why}</div>
+          )}
+        </div>
+      );
+    }
+
+    // ── 字幕モード: the whole result ─────────────────────────────────────────
+    // Top to bottom: how the response ended (only when not normally) · a red
+    // warning for source lines the translation skipped · 読み取り · the two
+    // copy buttons · the cards · NOTE.
+    // If no card could be read, the response is shown as it arrived — the area
+    // is never left blank.
+    function SubtitleResult({ result }) {
+      const [copiedAll, setCopiedAll] = React.useState("");
+
+      const copyAll = (kind) => {
+        const text = kind === "en" ? allEnglishText(result.cards) : allBilingualText(result.cards, result.lines);
+        navigator.clipboard.writeText(text).then(() => {
+          setCopiedAll(kind);
+          setTimeout(() => setCopiedAll(""), 1500);
+        }).catch(() => {});
+      };
+
+      const sans = "'Noto Sans JP', 'Hiragino Sans', sans-serif";
+      const box = {
+        background: "#ffffff",
+        border: "1px solid #111111",
+        borderRadius: 3,
+        padding: "14px 20px",
+        marginBottom: 16,
+        fontFamily: sans,
+        color: "#111111",
+      };
+      const boxTitle = { fontSize: 13, fontWeight: 700, letterSpacing: 2, marginBottom: 6 };
+      const boxText = { fontSize: 14, lineHeight: 1.8, whiteSpace: "pre-wrap" };
+
+      // Shown when the response did not end normally (declined, cut off, connection lost).
+      const noticeBox = result.notice ? (
+        <div className="end-notice" style={{ ...box, borderLeft: "6px solid #E8720C", fontSize: 14, fontWeight: 500, lineHeight: 1.8, whiteSpace: "pre-wrap" }}>
+          {result.notice}
+        </div>
+      ) : null;
+
+      if (result.cards.length === 0) {
+        return (
+          <div className="subtitle-result" style={{ marginTop: 24 }}>
+            {noticeBox}
+            {result.raw.trim() && (
+              <div className="subtitle-fallback" style={box}>
+                <div className="subtitle-fallback-notice" style={{ fontSize: 14, fontWeight: 500, lineHeight: 1.8 }}>
+                  字幕の形に整えられませんでした。届いた文をそのまま表示します。
+                </div>
+                <div className="subtitle-raw" style={{ ...boxText, marginTop: 10, paddingTop: 10, borderTop: "1px solid #cccccc" }}>
+                  {result.raw}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      const lineByNumber = {};
+      result.lines.forEach((l) => { lineByNumber[l.n] = l; });
+      // CTX blocks (headings, stage directions) are not displayed.
+      const shown = result.cards.filter((card) => !isCtxBlock(card));
+      const bigButton = {
+        flex: 1,
+        background: "#ffffff",
+        border: "1px solid #111111",
+        borderRadius: 2,
+        color: "#111111",
+        cursor: "pointer",
+        fontFamily: sans,
+        fontSize: 13,
+        letterSpacing: 1,
+        padding: "12px 14px",
+      };
+
+      return (
+        <div className="subtitle-result" style={{ marginTop: 24 }}>
+          {noticeBox}
+
+          {result.missing.length > 0 && (
+            <div className="subtitle-warning" role="alert" style={{ ...box, border: "1px solid #C62828", borderLeft: "6px solid #C62828" }}>
+              <div style={{ ...boxTitle, color: "#C62828" }}>訳から抜けている行があります</div>
+              <div style={boxText}>
+                {result.missing.map((l) => (
+                  <div key={l.n}>
+                    <span style={{ fontFamily: "'DM Mono', monospace", fontSize: 11, color: "#666666", marginRight: 8 }}>L{l.n}</span>
+                    {l.text}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {result.reading && (
+            <div className="subtitle-reading" style={box}>
+              <div style={boxTitle}>読み取り</div>
+              <div style={boxText}>{result.reading}</div>
+              <div style={{ fontSize: 12, color: "#666666", marginTop: 8 }}>
+                ここが違っていたら、メモ欄に書いて訳し直してください。
+              </div>
+            </div>
+          )}
+
+          <div className="subtitle-copy-all" style={{ display: "flex", gap: 10, marginBottom: 16 }}>
+            <button onClick={() => copyAll("en")} style={bigButton}>
+              {copiedAll === "en" ? "コピーしました" : "英語を全部コピー"}
+            </button>
+            <button onClick={() => copyAll("both")} style={bigButton}>
+              {copiedAll === "both" ? "コピーしました" : "対訳を全部コピー"}
+            </button>
+          </div>
+
+          {shown.map((card, i) => (
+            <SubtitleCard key={i} card={card} lineByNumber={lineByNumber} />
+          ))}
+
+          {result.note && (
+            <div className="subtitle-note" style={{ ...box, marginTop: 16, marginBottom: 0 }}>
+              <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 11, fontWeight: 700, letterSpacing: 3, marginBottom: 10 }}>
+                NOTE
+              </div>
+              <div style={boxText}>{result.note}</div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
     // ── Main App ───────────────────────────────────────────────────────────
     function App() {
       const [apiKey, setApiKey] = useState(localStorage.getItem("dansho_api_key") || "");
@@ -2171,6 +2437,22 @@ or, when nothing was ambiguous:
           localStorage.setItem(GLOSSARY_KEY, JSON.stringify(rows));
         } catch (_) {
           // Storage unavailable (private window, quota): the table still works until the page is closed.
+        }
+      };
+
+      // 字幕モード. None of this is stored: every load starts in 文章モード with
+      // an empty memo.
+      const [mode, setMode] = useState("prose");        // "prose" = 文章モード, "subtitle" = 字幕モード
+      const [memo, setMemo] = useState("");
+      const [subResult, setSubResult] = useState(null);
+      const [subCardCount, setSubCardCount] = useState(0);   // card headers received so far, while streaming
+      const subtitleMode = mode === "subtitle";
+      const chooseMode = (next) => {
+        setMode(next);
+        if (next === "subtitle") {
+          // 字幕モード is Japanese → English only, for now.
+          setDirection("jp2world");
+          setActiveModule("en");
         }
       };
 
@@ -2321,6 +2603,97 @@ or, when nothing was ambiguous:
         }, 500));
       };
 
+      // EXECUTE in 字幕モード. A separate function, so that handleTranslate
+      // (文章モード) stays exactly as it was. The screen handling (考え中…, bar,
+      // timer, CANCEL, fade-out) follows the same steps.
+      const handleSubtitleTranslate = async () => {
+        if (!input.trim()) return;
+        if (!apiKey.trim()) { setError("APIキーを入力してください。"); return; }
+        // Number the lines first; this copy is what the cards later show as 元.
+        const lines = numberSubtitleInput(input);
+        if (lines.length === 0) { setError("訳す行がありません（時刻だけの行は数えません）。"); return; }
+        setError("");
+        setCancelled(false);
+        abortControllerRef.current = new AbortController();
+        setLoading(true);
+        setThinking(true);
+        setSubResult(null);
+        setSubCardCount(0);
+        setStreamingText("");   // stays empty in this mode: the raw format is never shown
+        setStreamTokens(0);
+        setElapsedTime("0.0");
+        clearFadeTimers();
+        setProgressVisible(true);
+        setProgressOpacity(1);
+        setProgress(0);
+
+        const startTime = Date.now();
+        streamTimerRef.current = setInterval(() => {
+          setElapsedTime(((Date.now() - startTime) / 1000).toFixed(1));
+        }, 100);
+
+        const messageText = buildSubtitleMessage(memo, lines);
+        console.log("SUBTITLE MODE MESSAGE:", messageText);
+        let endedOk = true; // false when the model declined, was cut off, or an error occurred
+
+        try {
+          await translateStream(messageText, SUBTITLE_PROMPT_EN, apiKey, abortControllerRef.current.signal, {
+            onDelta: (_delta, fullText) => {
+              setThinking(false); // the first text has arrived — thinking is over
+              // Only a count is shown while the response arrives: 字幕を作成中…（N枚）
+              const soFar = subtitleProgress(fullText, lines.length);
+              setSubCardCount(soFar.cards);
+              setProgress(Math.min(soFar.percent, 95));
+            },
+            onComplete: (fullText, meta = {}) => {
+              console.log("RAW RESPONSE:", fullText);
+              console.log("STOP REASON:", meta.stopReason, meta.stopDetails || "");
+              const ending = describeSubtitleEnding(meta.stopReason, meta.stopDetails, fullText);
+              if (ending) endedOk = false;
+              // A declined response is not shown at all; one that was cut off is shown as far as it got.
+              const showText = !ending || ending.showPartial;
+              const result = buildSubtitleResult(showText ? fullText : "", lines, ending ? ending.message : "");
+              console.log("PARSED:", result);
+              setSubResult(result);
+            },
+            onError: (e, partialText = "") => {
+              endedOk = false;
+              const message = e.message || "エラーが発生しました。";
+              if (partialText.trim()) {
+                // Keep what arrived, but say clearly that it is not complete.
+                setSubResult(buildSubtitleResult(partialText, lines, `エラーのため途中で止まりました（${message.replace(/。$/, "")}）。`));
+              } else {
+                setError(message);
+              }
+            },
+          }, SUBTITLE_MAX_TOKENS);
+        } catch (e) {
+          if (e.name !== "AbortError") {
+            endedOk = false;
+            setError(e.message || "エラーが発生しました。");
+          }
+          // AbortError: UI already reset by handleCancel — do nothing
+        }
+
+        clearInterval(streamTimerRef.current);
+
+        // Skip fade-out if cancelled — handleCancel already reset everything
+        if (abortControllerRef.current?.signal.aborted) return;
+
+        setLoading(false);
+        setThinking(false);
+        if (endedOk) setProgress(100);
+        fadeTimersRef.current.push(setTimeout(() => {
+          setProgressOpacity(0);
+          fadeTimersRef.current.push(setTimeout(() => {
+            setProgressVisible(false);
+            setProgress(0);
+            setStreamTokens(0);
+            setElapsedTime("0.0");
+          }, 500));
+        }, 500));
+      };
+
       const modules = [
         { key: "en", label: "English",  Flag: UnionJack,  borderColor: "#012169" },
         { key: "es", label: "Español",  Flag: SpanishFlag, borderColor: "#AA151B" },
@@ -2430,6 +2803,40 @@ or, when nothing was ambiguous:
               </button>
             </div>
 
+            {/* ── Mode toggle: 文章モード / 字幕モード ── */}
+            {/* It shares the direction toggle's class so that it gets the same phone layout. */}
+            <div className="direction-toggle mode-toggle" style={{ display: "flex", justifyContent: "center", gap: 10, marginBottom: 18 }}>
+              {[
+                { key: "prose", label: "文章モード" },
+                { key: "subtitle", label: "字幕モード" },
+              ].map(({ key, label }) => {
+                const isActive = mode === key;
+                return (
+                  <button
+                    key={key}
+                    onClick={() => chooseMode(key)}
+                    disabled={loading}
+                    aria-pressed={isActive}
+                    style={{
+                      background: isActive ? "#E8720C" : "transparent",
+                      border: `1px solid ${isActive ? "#E8720C" : "#111111"}`,
+                      color: isActive ? "#ffffff" : "#111111",
+                      fontFamily: "'DM Mono', 'Noto Sans JP', monospace",
+                      fontSize: 12,
+                      letterSpacing: 2,
+                      padding: "9px 28px",
+                      cursor: loading ? "not-allowed" : "pointer",
+                      transition: "all 0.25s",
+                      borderRadius: 2,
+                      fontWeight: isActive ? 600 : 400,
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+
             {/* ── Direction toggle ── */}
             <div className="direction-toggle" style={{ display: "flex", justifyContent: "center", gap: 10, marginBottom: 18 }}>
               {[
@@ -2437,10 +2844,13 @@ or, when nothing was ambiguous:
                 { key: "world2jp", label: "世界 → JP" },
               ].map(({ key, label }) => {
                 const isActive = direction === key;
+                // 字幕モード is Japanese → English only: the other direction is switched off.
+                const locked = subtitleMode && key !== "jp2world";
                 return (
                   <button
                     key={key}
                     onClick={() => setDirection(key)}
+                    disabled={locked}
                     style={{
                       background: isActive ? "#E8720C" : "transparent",
                       border: `1px solid ${isActive ? "#E8720C" : "#111111"}`,
@@ -2453,6 +2863,7 @@ or, when nothing was ambiguous:
                       transition: "all 0.25s",
                       borderRadius: 2,
                       fontWeight: isActive ? 600 : 400,
+                      ...(locked ? { opacity: 0.3, cursor: "not-allowed" } : {}),
                     }}
                   >
                     {label}
@@ -2465,10 +2876,13 @@ or, when nothing was ambiguous:
             <div className="lang-selector" style={{ display: "flex", justifyContent: "center", gap: 10, marginBottom: 28 }}>
               {modules.map(({ key, label, Flag, borderColor }) => {
                 const isActive = activeModule === key;
+                // 字幕モード is English only for now: the other languages are switched off.
+                const locked = subtitleMode && key !== "en";
                 return (
                   <button
                     key={key}
                     onClick={() => setActiveModule(key)}
+                    disabled={locked}
                     style={{
                       display: "flex",
                       alignItems: "center",
@@ -2485,6 +2899,7 @@ or, when nothing was ambiguous:
                       transition: "all 0.25s",
                       borderRadius: 2,
                       fontWeight: isActive ? 600 : 400,
+                      ...(locked ? { opacity: 0.3, cursor: "not-allowed" } : {}),
                     }}
                   >
                     <Flag />
@@ -2494,12 +2909,29 @@ or, when nothing was ambiguous:
               })}
             </div>
 
+            {/* ── 字幕モード only: why the other buttons are grey ── */}
+            {subtitleMode && (
+              <div className="subtitle-only-note" style={{
+                marginTop: -16,
+                marginBottom: 18,
+                textAlign: "center",
+                fontFamily: "'Noto Sans JP', 'Hiragino Sans', sans-serif",
+                fontSize: 12,
+                letterSpacing: 1,
+                color: "#111111",
+              }}>
+                字幕モードは、まず英語のみ
+              </div>
+            )}
+
             {/* ── Textarea ── */}
             <div style={{ ...cardBase, padding: 3 }}>
               <textarea
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder={direction === "world2jp"
+                placeholder={subtitleMode
+                  ? "くだりを1本まるごと貼ってください。話者名つきの台本でも、動画から拾った字幕でも、そのままで大丈夫です。"
+                  : direction === "world2jp"
                   ? { en: "Write here...", es: "Escribe aquí...", fr: "Écrivez ici..." }[activeModule]
                   : "日本語テキストを入力..."}
                 rows={10}
@@ -2519,8 +2951,68 @@ or, when nothing was ambiguous:
               />
             </div>
 
-            {/* ── 用語表 (glossary) ── */}
-            <GlossaryPanel rows={glossary} onChange={saveGlossary} activeModule={activeModule} direction={direction} />
+            {/* ── 用語表 (glossary) — 文章モード only ── */}
+            {!subtitleMode && (
+              <GlossaryPanel rows={glossary} onChange={saveGlossary} activeModule={activeModule} direction={direction} />
+            )}
+
+            {/* ── メモ — 字幕モード only. Held in memory only; never stored. ── */}
+            {subtitleMode && (
+              <div className="memo-box" style={{ ...cardBase, marginTop: 10, padding: "10px 16px 14px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 8 }}>
+                  <label htmlFor="subtitle-memo" style={{
+                    fontFamily: "'Noto Sans JP', 'Hiragino Sans', sans-serif",
+                    fontSize: 13,
+                    fontWeight: 500,
+                    letterSpacing: 2,
+                    color: "#111111",
+                  }}>
+                    メモ（任意）
+                  </label>
+                  <button
+                    className="memo-clear"
+                    onClick={() => setMemo("")}
+                    disabled={!memo}
+                    style={{
+                      background: "#ffffff",
+                      border: "1px solid #111111",
+                      borderRadius: 2,
+                      color: "#111111",
+                      cursor: memo ? "pointer" : "default",
+                      fontFamily: "'Noto Sans JP', 'Hiragino Sans', sans-serif",
+                      fontSize: 12,
+                      letterSpacing: 1,
+                      padding: "5px 12px",
+                      opacity: memo ? 1 : 0.4,
+                    }}
+                  >
+                    メモを消す
+                  </button>
+                </div>
+                <textarea
+                  id="subtitle-memo"
+                  value={memo}
+                  onChange={(e) => setMemo(e.target.value)}
+                  placeholder="登場人物と関係／画面に映っているもの／オチの狙い／固定したい訳語"
+                  rows={3}
+                  style={{
+                    width: "100%",
+                    background: "#ffffff",
+                    border: "1px solid #111111",
+                    borderRadius: 2,
+                    outline: "none",
+                    color: "#111111",
+                    fontFamily: "'Noto Serif JP', serif",
+                    fontSize: 15,
+                    lineHeight: 1.8,
+                    padding: "8px 12px",
+                    resize: "vertical",
+                    boxSizing: "border-box",
+                    display: "block",
+                  }}
+                />
+              </div>
+            )}
 
             {/* ── Error ── */}
             {error && (
@@ -2539,7 +3031,7 @@ or, when nothing was ambiguous:
             {/* ── Execute / Cancel buttons ── */}
             <div className="exec-wrapper" style={{ display: "flex", justifyContent: "center", alignItems: "center", gap: 12, marginTop: 22 }}>
               <button
-                onClick={handleTranslate}
+                onClick={subtitleMode ? handleSubtitleTranslate : handleTranslate}
                 disabled={loading || !input.trim()}
                 style={{
                   background: "#ffffff",
@@ -2579,6 +3071,17 @@ or, when nothing was ambiguous:
                 >
                   Cancel
                 </button>
+              )}
+              {subtitleMode && memo.trim() && (
+                <div className="memo-used" style={{
+                  fontFamily: "'Noto Sans JP', 'Hiragino Sans', sans-serif",
+                  fontSize: 12,
+                  letterSpacing: 1,
+                  color: "#111111",
+                  textAlign: "center",
+                }}>
+                  メモを使って訳します
+                </div>
               )}
             </div>
 
@@ -2626,13 +3129,18 @@ or, when nothing was ambiguous:
                       <div className="thinking-label" style={{ fontFamily: "'Noto Sans JP', 'Hiragino Sans', sans-serif", fontSize: 13, fontWeight: 500, letterSpacing: 2, color: "#111111" }}>
                         考え中…
                       </div>
+                    ) : subtitleMode ? (
+                      /* 字幕モード never shows the raw format while it arrives: only a count of cards. */
+                      <div className="thinking-label subtitle-progress-label" style={{ fontFamily: "'Noto Sans JP', 'Hiragino Sans', sans-serif", fontSize: 13, fontWeight: 500, letterSpacing: 2, color: "#111111" }}>
+                        字幕を作成中…（{subCardCount}枚）
+                      </div>
                     ) : (
                       <div style={{ ...monoLabel, fontSize: 9, letterSpacing: 3 }}>
                         Translating...
                       </div>
                     )}
                     <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 9, letterSpacing: 1, color: "#666666" }}>
-                      {thinking ? `${elapsedTime}s` : `${streamTokens} tokens · ${elapsedTime}s`}
+                      {thinking || subtitleMode ? `${elapsedTime}s` : `${streamTokens} tokens · ${elapsedTime}s`}
                     </div>
                   </div>
                 )}
@@ -2668,10 +3176,11 @@ or, when nothing was ambiguous:
             )}
 
             {/* ── Results ── */}
-            {direction === "jp2world" && activeModule === "en" && enResult && <ResultBlock result={enResult} />}
-            {direction === "jp2world" && activeModule === "es" && esResult && <ResultBlock result={esResult} />}
-            {direction === "jp2world" && activeModule === "fr" && frResult && <ResultBlock result={frResult} />}
-            {direction === "world2jp" && revResult && <ResultBlock result={revResult} />}
+            {!subtitleMode && direction === "jp2world" && activeModule === "en" && enResult && <ResultBlock result={enResult} />}
+            {!subtitleMode && direction === "jp2world" && activeModule === "es" && esResult && <ResultBlock result={esResult} />}
+            {!subtitleMode && direction === "jp2world" && activeModule === "fr" && frResult && <ResultBlock result={frResult} />}
+            {!subtitleMode && direction === "world2jp" && revResult && <ResultBlock result={revResult} />}
+            {subtitleMode && subResult && <SubtitleResult result={subResult} />}
 
             {/* ── Footer ── */}
             <div style={{

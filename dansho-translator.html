@@ -1166,11 +1166,203 @@ does. Never add a move that is not there.
 These moves decide close calls. When two renderings are both correct,
 choose the one that protects the move.`;
 
-    // What 字幕モード sends as its system prompt: the prompt as written, then
-    // the house style.
-    function buildSubtitleSystemPrompt() {
-      return SUBTITLE_PROMPT_EN + "\n\n" + SUBTITLE_HOUSE_STYLE;
+    // ── 字幕モード in Spanish and French ───────────────────────────────────
+    // Spanish and French have no prompt and no house style of their own. They
+    // use the English ones, with only the places that name the language
+    // exchanged. So the comedy craft, the cards, the ethics, the output format
+    // and the author's nine moves are word for word the same in all three
+    // languages — DANSHO stays one translator — and a change to the English
+    // prompt reaches the other two as well.
+    //   name     — the language as the prompt names it
+    //   tag      — the label of a subtitle line in the model's output
+    //              (EN: / ES: / FR:)
+    //   jpName   — the language as the screen names it
+    //   section6 — what stands in place of "6. THE ENGLISH": the voice of the
+    //              language, taken from that language's 文章モード prompt
+    //   promptSwaps / houseSwaps — further pairs [English wording, what
+    //              stands in its place]
+    // When the page loads, every exchange is checked: the English wording
+    // must be found exactly once. If one is not (the English prompt was
+    // edited), that language is switched off in 字幕モード instead of being
+    // sent half-changed.
+    const SUBTITLE_LANGUAGES = {
+      en: { name: "English", tag: "EN", jpName: "英語" },
+      es: {
+        name: "Spanish",
+        tag: "ES",
+        jpName: "スペイン語",
+        section6: `━━ 6. THE SPANISH ━━
+Neutral Latin American Spanish. Use ustedes, not vosotros. Use tú for
+informal address by default (not vos).
+· It must read at a glance for viewers all over the Spanish-speaking world.
+  Avoid Spain-only vocabulary and slang. Avoid heavy single-country slang
+  (strongly Mexican, Argentine, etc.) unless a character specifically
+  demands it. Prefer words understood across Latin America.
+· Sexual vocabulary differs sharply by region. Use the direct Latin American
+  term, never a euphemism, and never the peninsular term when a widely
+  understood Latin American one exists.
+· Neutral does NOT mean flat. Do not sound like a dubbed TV track. Each
+  speaker must sound like one specific person talking.
+· Comedy lives in speed, escalation and exaggeration — reference the
+  black-comedy escalation of "Relatos salvajes" and the frank, warm
+  sexuality of Almodóvar's films.
+· Always use inverted punctuation (¿ ¡).
+· Spoken Spanish. No subtitlese, no translationese. Do not calque Japanese
+  or English sentence structure.
+· Sound Spanish-speaking, not like a stereotype of it.
+· Honorifics (-san, -kun, -chan, senpai, sensei): drop them unless the
+  relationship or the joke depends on them.
+· Japanese words international viewers already know (ramen, konbini, onsen,
+  senpai, kawaii) may stay when that is the natural choice.
+· Money and units stay Japanese (yen). Do not convert.`,
+        promptSwaps: [
+          ["into British English subtitles for video.", "into Latin American Spanish subtitles for video."],
+          ["· Never swap it for a British or American name.", "· Never swap it for a Spanish or Latin American name."],
+          ["into a British regional one.", "into the accent of one Spanish-speaking country."],
+        ],
+        houseSwaps: [
+          ["NOTATION — standard English subtitling practice:", "NOTATION — standard Spanish subtitling practice:"],
+          [`A number stays a word only inside a
+  fixed expression (no one, one of us).`, `The article un / una is not a number
+  and stays a word. So does a number inside a fixed expression.`],
+          [`("?!" for a shocked question)`, `(always opened and closed: ¡…! and ¿…?; ¿¡…!? for a shocked question)`],
+          ["land it the way English-language comedy", "land it the way Spanish-language comedy"],
+          ["mock-heroic or mock-official English.", "mock-heroic or mock-official Spanish."],
+          [`the English stays just as polite, calm and correct (a "Please" stays a
+   "Please").`, `the Spanish stays just as polite, calm and correct (usted stays usted,
+   and a "por favor" stays).`],
+          [`Coin an English
+   one with the same absurd dignity, capitalise it like a title, and use`, `Coin a Spanish
+   one with the same absurd dignity, capitalise it as a proper name, and use`],
+        ],
+      },
+      fr: {
+        name: "French",
+        tag: "FR",
+        jpName: "フランス語",
+        section6: `━━ 6. THE FRENCH ━━
+Contemporary spoken French, as written for the screen in France and read
+across the French-speaking world. Not academic, not journalistic.
+· It must read at a glance. The wit lives in word choice and word order,
+  not in slang.
+· Informal register when the original is casual or raw (tu, pas de ne).
+  Verlan and heavy slang only if a speaker has earned them. Never translate
+  register as neutral.
+· When speakers talk about bodies and sex, use casual, spoken words rather
+  than clinical vocabulary.
+· Spoken French. No subtitlese, no translationese, no Japanese or English
+  sentence shapes carried over.
+· French punctuation: a space before ? ! : and ;
+· Honorifics (-san, -kun, -chan, senpai, sensei): drop them unless the
+  relationship or the joke depends on them.
+· Japanese words international viewers already know (ramen, konbini, onsen,
+  senpai, kawaii) may stay when that is the natural choice.
+· Money and units stay Japanese (yen). Do not convert.`,
+        promptSwaps: [
+          ["into British English subtitles for video.", "into French subtitles for video."],
+          ["· Never swap it for a British or American name.", "· Never swap it for a French name."],
+          ["into a British regional one.", "into a French regional one."],
+        ],
+        houseSwaps: [
+          ["NOTATION — standard English subtitling practice:", "NOTATION — standard French subtitling practice:"],
+          [`A number stays a word only inside a
+  fixed expression (no one, one of us).`, `The article un / une is not a number
+  and stays a word. So does a number inside a fixed expression.`],
+          [`("?!" for a shocked question)`, `(with the space French puts before ! and ?; "?!" for a shocked question)`],
+          ["land it the way English-language comedy", "land it the way French-language comedy"],
+          ["mock-heroic or mock-official English.", "mock-heroic or mock-official French."],
+          [`the English stays just as polite, calm and correct (a "Please" stays a
+   "Please").`, `the French stays just as polite, calm and correct (vous stays vous,
+   and a "s'il vous plaît" stays).`],
+          [`Coin an English
+   one with the same absurd dignity, capitalise it like a title, and use`, `Coin a French
+   one with the same absurd dignity, capitalise it as a proper name, and use`],
+        ],
+      },
+    };
+
+    // The places where the English prompt simply names its language, or
+    // labels a subtitle line EN. L is the language's name, tag its label.
+    const subtitleNameSwaps = (L, tag) => [
+      ["an English-reading viewer laughs", `a ${L}-reading viewer laughs`],
+      ["· the English wording of anything that recurs:", `· the ${L} wording of anything that recurs:`],
+      ["does this English line get the laugh", `does this ${L} line get the laugh`],
+      ["is rebuilt as English wordplay of the", `is rebuilt as ${L} wordplay of the`],
+      ["in as few words as English allows.", `in as few words as ${L} allows.`],
+      ["carry grammar English has no use for", `carry grammar ${L} has no use for`],
+      ["English needs fewer exclamation", `${L} needs fewer exclamation`],
+      ["own English). Render dialect", `own ${L}). Render dialect`],
+      ["is not how English is read on a screen:", `is not how ${L} is read on a screen:`],
+      ["softeners English would not say;", `softeners ${L} would not say;`],
+      ["Build the English so its punch word", `Build the ${L} so its punch word`],
+      ["with the English wording you fixed for them;", `with the ${L} wording you fixed for them;`],
+      [`EN: <first line of the card>
+EN: <second line — only if the card has two lines>
+JP: <in Japanese: what the English says>`, `${tag}: <first line of the card>
+${tag}: <second line — only if the card has two lines>
+JP: <in Japanese: what the ${L} says>`],
+      ["rebuilt: the English no longer says", `rebuilt: the ${L} no longer says`],
+      ["given no subtitle (no EN line)", `given no subtitle (no ${tag} line)`],
+      [`speaker-name line
+           (no EN line)`, `speaker-name line
+           (no ${tag} line)`],
+    ];
+
+    // Makes each exchange in turn. Returns the new text and the exchanges that
+    // could not be made — the English wording was missing, or there twice.
+    function exchangeAll(text, swaps) {
+      const problems = [];
+      let out = text;
+      swaps.forEach(([from, to]) => {
+        const at = out.indexOf(from);
+        if (at < 0 || out.indexOf(from, at + from.length) >= 0) {
+          problems.push(from.split("\n")[0].slice(0, 48));
+          return;
+        }
+        out = out.slice(0, at) + to + out.slice(at + from.length);
+      });
+      return { text: out, problems };
     }
+
+    // Puts a language's own section 6 in place of "6. THE ENGLISH": everything
+    // from that heading up to the blank line before "7. ETHICS".
+    function exchangeSection6(text, section) {
+      const heading = "━━ 6. THE ENGLISH ━━";
+      const from = text.indexOf(heading);
+      const until = text.indexOf("\n\n━━ 7. ETHICS ━━");
+      if (from < 0 || until < from || text.indexOf(heading, from + heading.length) >= 0) {
+        return { text, problems: [heading] };
+      }
+      return { text: text.slice(0, from) + section + text.slice(until), problems: [] };
+    }
+
+    // Built once, when the page loads: for each language the complete system
+    // prompt of 字幕モード (the prompt, then the house style) and whatever
+    // could not be exchanged. English is the two texts exactly as written.
+    const SUBTITLE_SYSTEM_PROMPTS = (() => {
+      const built = { en: { text: SUBTITLE_PROMPT_EN + "\n\n" + SUBTITLE_HOUSE_STYLE, problems: [] } };
+      Object.keys(SUBTITLE_LANGUAGES).forEach((key) => {
+        if (key === "en") return;
+        const lang = SUBTITLE_LANGUAGES[key];
+        const voice = exchangeSection6(SUBTITLE_PROMPT_EN, lang.section6);
+        const prompt = exchangeAll(voice.text, subtitleNameSwaps(lang.name, lang.tag).concat(lang.promptSwaps));
+        const house = exchangeAll(SUBTITLE_HOUSE_STYLE, lang.houseSwaps);
+        built[key] = {
+          text: prompt.text + "\n\n" + house.text,
+          problems: voice.problems.concat(prompt.problems, house.problems),
+        };
+      });
+      return built;
+    })();
+
+    // What 字幕モード sends as its system prompt for a language.
+    function buildSubtitleSystemPrompt(lang) {
+      return (SUBTITLE_SYSTEM_PROMPTS[lang] || SUBTITLE_SYSTEM_PROMPTS.en).text;
+    }
+
+    // A language can be used in 字幕モード when every exchange could be made.
+    const subtitleLanguageReady = (lang) =>
+      !!SUBTITLE_SYSTEM_PROMPTS[lang] && SUBTITLE_SYSTEM_PROMPTS[lang].problems.length === 0;
 
     const API_URL = "https://api.anthropic.com/v1/messages";
 
@@ -1793,9 +1985,13 @@ or, when nothing was ambiguous:
           continue;
         }
         if (!card) continue;   // text before the first card
-        const field = line.match(/^(EN|JP|WHY)\s*[:：]\s*(.*)$/i);
+        // EN: / ES: / FR: all label a subtitle line (which one depends on the
+        // language of the request). Whatever the language, the lines are kept
+        // in card.en. The labels are matched in capitals only, so that a
+        // Spanish line beginning "Es: …" is never taken for a label.
+        const field = line.match(/^(EN|ES|FR|JP|WHY)\s*[:：]\s*(.*)$/);
         if (field) {
-          const key = field[1].toUpperCase();
+          const key = field[1] === "JP" || field[1] === "WHY" ? field[1] : "EN";
           const value = field[2].trim();
           if (key === "EN") {
             if (value) card.en.push(value);
@@ -1854,9 +2050,9 @@ or, when nothing was ambiguous:
       return card.en.some((line) => line.length > SUBTITLE_LENGTH_GUIDE.line) || total > SUBTITLE_LENGTH_GUIDE.card;
     }
 
-    // 「英語を全部コピー」: the English of every subtitle card, in order, one
-    // blank line between cards.
-    function allEnglishText(cards) {
+    // 「英語を全部コピー」 (or スペイン語 / フランス語): the subtitle text of every
+    // card, in order, one blank line between cards.
+    function allSubtitleText(cards) {
       return cards
         .filter((c) => c.en.length > 0)
         .map((c) => c.en.join("\n"))
@@ -1871,8 +2067,9 @@ or, when nothing was ambiguous:
     }
 
     // 「対訳を全部コピー」: for each card its number and time label, then
-    // 元：Japanese and EN：English. A CUT card gives （カット：reason）.
-    function allBilingualText(cards, lines) {
+    // 元：Japanese and EN：English (ES： / FR： in those languages — tag is the
+    // language's label). A CUT card gives （カット：reason）.
+    function allBilingualText(cards, lines, tag = "EN") {
       const lineByNumber = {};
       lines.forEach((l) => { lineByNumber[l.n] = l; });
       return cards
@@ -1885,7 +2082,7 @@ or, when nothing was ambiguous:
           return [
             `#${c.number}` + (time ? ` @${time}` : ""),
             `元：${source}`,
-            isCutBlock(c) ? `（カット：${c.why || "理由の記載なし"}）` : `EN：${c.en.join("\n")}`,
+            isCutBlock(c) ? `（カット：${c.why || "理由の記載なし"}）` : `${tag}：${c.en.join("\n")}`,
           ].join("\n");
         })
         .join("\n\n");
@@ -1922,11 +2119,13 @@ or, when nothing was ambiguous:
     //   lines  — the app's own numbered copy of the input (never the model's)
     //   notice — set when the response did not end normally
     //   depth  — the SUBTITLE_DEPTHS entry the request was sent with
-    function buildSubtitleResult(rawText, lines, notice, depth) {
+    //   lang   — the language it was translated into ("en" | "es" | "fr")
+    function buildSubtitleResult(rawText, lines, notice, depth, lang) {
       const parsed = parseSubtitleResponse(rawText);
       return {
         lines,
         depth: depth || null,
+        lang: SUBTITLE_LANGUAGES[lang] ? lang : "en",
         raw: rawText || "",
         notice: notice || "",
         reading: parsed.reading,
@@ -2288,7 +2487,7 @@ or, when nothing was ambiguous:
     // Number and time label · chips · COPY · 元 (the Japanese, from the app's
     // own numbered copy) · the English, large · 英語の意味 / 理由 when given.
     // A CUT card shows the Japanese, its chip and the reason, and has no COPY.
-    function SubtitleCard({ card, lineByNumber }) {
+    function SubtitleCard({ card, lineByNumber, languageName = "英語" }) {
       const [copied, setCopied] = React.useState(false);
       const isCut = isCutBlock(card);
       const rows = cardSourceRows(card, lineByNumber);
@@ -2404,7 +2603,7 @@ or, when nothing was ambiguous:
           )}
 
           {card.jp && (
-            <div className="subtitle-jp" style={{ ...small, marginTop: 10 }}>英語の意味：{card.jp}</div>
+            <div className="subtitle-jp" style={{ ...small, marginTop: 10 }}>{languageName}の意味：{card.jp}</div>
           )}
           {card.why && (
             <div className="subtitle-why" style={{ ...small, marginTop: card.jp ? 2 : 10 }}>理由：{card.why}</div>
@@ -2422,11 +2621,15 @@ or, when nothing was ambiguous:
     function SubtitleResult({ result }) {
       const [copiedAll, setCopiedAll] = React.useState("");
 
+      // The language of this result decides three labels: the copy button
+      // (英語 / スペイン語 / フランス語), 「…の意味」 on a card, and EN： / ES： / FR：
+      // in the copied bilingual text.
+      const language = SUBTITLE_LANGUAGES[result.lang] || SUBTITLE_LANGUAGES.en;
       const copyAll = (kind) => {
         const text =
-          kind === "en" ? allEnglishText(result.cards) :
+          kind === "en" ? allSubtitleText(result.cards) :
           kind === "jp" ? allJapaneseText(result.lines) :
-          allBilingualText(result.cards, result.lines);
+          allBilingualText(result.cards, result.lines, language.tag);
         navigator.clipboard.writeText(text).then(() => {
           setCopiedAll(kind);
           setTimeout(() => setCopiedAll(""), 1500);
@@ -2528,7 +2731,7 @@ or, when nothing was ambiguous:
 
           <div className="subtitle-copy-all" style={{ display: "flex", gap: 10, marginBottom: 16 }}>
             <button onClick={() => copyAll("en")} style={bigButton}>
-              {copiedAll === "en" ? "コピーしました" : "英語を全部コピー"}
+              {copiedAll === "en" ? "コピーしました" : `${language.jpName}を全部コピー`}
             </button>
             <button onClick={() => copyAll("jp")} style={bigButton}>
               {copiedAll === "jp" ? "コピーしました" : "日本語を全部コピー"}
@@ -2539,7 +2742,7 @@ or, when nothing was ambiguous:
           </div>
 
           {shown.map((card, i) => (
-            <SubtitleCard key={i} card={card} lineByNumber={lineByNumber} />
+            <SubtitleCard key={i} card={card} lineByNumber={lineByNumber} languageName={language.jpName} />
           ))}
 
           {result.note && (
@@ -2607,7 +2810,9 @@ or, when nothing was ambiguous:
       // an empty memo.
       const [mode, setMode] = useState("prose");        // "prose" = 文章モード, "subtitle" = 字幕モード
       const [memo, setMemo] = useState("");
-      const [subResult, setSubResult] = useState(null);
+      // One 字幕モード result per language (en / es / fr), like 文章モード: picking
+      // another language shows that language's last result.
+      const [subResults, setSubResults] = useState({});
       const [subCardCount, setSubCardCount] = useState(0);   // card headers received so far, while streaming
       // Fast / Normal / Intelligence: which model and effort the next 字幕モード
       // request uses. Starts at SUBTITLE_DEFAULT_DEPTH on every load.
@@ -2617,9 +2822,10 @@ or, when nothing was ambiguous:
       const chooseMode = (next) => {
         setMode(next);
         if (next === "subtitle") {
-          // 字幕モード is Japanese → English only, for now.
+          // 字幕モード translates out of Japanese only. The language stays as it
+          // was chosen, unless its 字幕モード prompt could not be put together.
           setDirection("jp2world");
-          setActiveModule("en");
+          if (!subtitleLanguageReady(activeModule)) setActiveModule("en");
         }
       };
 
@@ -2779,12 +2985,17 @@ or, when nothing was ambiguous:
         // Number the lines first; this copy is what the cards later show as 元.
         const lines = numberSubtitleInput(input);
         if (lines.length === 0) { setError("訳す行がありません（時刻だけの行は数えません）。"); return; }
+        // The language as it stands when EXECUTE is pressed: it decides the
+        // system prompt, and the result is kept under it.
+        const lang = activeModule;
+        if (!subtitleLanguageReady(lang)) { setError("この言語の字幕プロンプトを組み立てられませんでした。"); return; }
+        const storeSubResult = (result) => setSubResults((all) => ({ ...all, [lang]: result }));
         setError("");
         setCancelled(false);
         abortControllerRef.current = new AbortController();
         setLoading(true);
         setThinking(true);
-        setSubResult(null);
+        storeSubResult(null);
         setSubCardCount(0);
         setStreamingText("");   // stays empty in this mode: the raw format is never shown
         setStreamTokens(0);
@@ -2807,7 +3018,7 @@ or, when nothing was ambiguous:
         let endedOk = true; // false when the model declined, was cut off, or an error occurred
 
         try {
-          await translateStream(messageText, buildSubtitleSystemPrompt(), apiKey, abortControllerRef.current.signal, {
+          await translateStream(messageText, buildSubtitleSystemPrompt(lang), apiKey, abortControllerRef.current.signal, {
             onDelta: (_delta, fullText) => {
               setThinking(false); // the first text has arrived — thinking is over
               // Only a count is shown while the response arrives: 字幕を作成中…（N枚）
@@ -2822,16 +3033,16 @@ or, when nothing was ambiguous:
               if (ending) endedOk = false;
               // A declined response is not shown at all; one that was cut off is shown as far as it got.
               const showText = !ending || ending.showPartial;
-              const result = buildSubtitleResult(showText ? fullText : "", lines, ending ? ending.message : "", depthNow);
+              const result = buildSubtitleResult(showText ? fullText : "", lines, ending ? ending.message : "", depthNow, lang);
               console.log("PARSED:", result);
-              setSubResult(result);
+              storeSubResult(result);
             },
             onError: (e, partialText = "") => {
               endedOk = false;
               const message = e.message || "エラーが発生しました。";
               if (partialText.trim()) {
                 // Keep what arrived, but say clearly that it is not complete.
-                setSubResult(buildSubtitleResult(partialText, lines, `エラーのため途中で止まりました（${message.replace(/。$/, "")}）。`, depthNow));
+                storeSubResult(buildSubtitleResult(partialText, lines, `エラーのため途中で止まりました（${message.replace(/。$/, "")}）。`, depthNow, lang));
               } else {
                 setError(message);
               }
@@ -3046,8 +3257,9 @@ or, when nothing was ambiguous:
             <div className="lang-selector" style={{ display: "flex", justifyContent: "center", gap: 10, marginBottom: 28 }}>
               {modules.map(({ key, label, Flag, borderColor }) => {
                 const isActive = activeModule === key;
-                // 字幕モード is English only for now: the other languages are switched off.
-                const locked = subtitleMode && key !== "en";
+                // 字幕モード: a language is switched off only if its prompt could not
+                // be put together (see SUBTITLE_SYSTEM_PROMPTS). Normally none is.
+                const locked = subtitleMode && !subtitleLanguageReady(key);
                 return (
                   <button
                     key={key}
@@ -3079,7 +3291,7 @@ or, when nothing was ambiguous:
               })}
             </div>
 
-            {/* ── 字幕モード only: why the other buttons are grey ── */}
+            {/* ── 字幕モード only: why 世界 → JP is grey ── */}
             {subtitleMode && (
               <div className="subtitle-only-note" style={{
                 marginTop: -16,
@@ -3090,7 +3302,7 @@ or, when nothing was ambiguous:
                 letterSpacing: 1,
                 color: "#111111",
               }}>
-                字幕モードは、まず英語のみ
+                字幕モードは JP → 世界 のみ
               </div>
             )}
 
@@ -3400,7 +3612,7 @@ or, when nothing was ambiguous:
             {!subtitleMode && direction === "jp2world" && activeModule === "es" && esResult && <ResultBlock result={esResult} />}
             {!subtitleMode && direction === "jp2world" && activeModule === "fr" && frResult && <ResultBlock result={frResult} />}
             {!subtitleMode && direction === "world2jp" && revResult && <ResultBlock result={revResult} />}
-            {subtitleMode && subResult && <SubtitleResult result={subResult} />}
+            {subtitleMode && subResults[activeModule] && <SubtitleResult key={activeModule} result={subResults[activeModule]} />}
 
             {/* ── Footer ── */}
             <div style={{

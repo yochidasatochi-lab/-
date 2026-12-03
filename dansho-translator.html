@@ -1273,10 +1273,12 @@ or, when nothing was ambiguous:
     // There is deliberately no "thinking" field: on this model thinking is
     // always on and cannot be turned off; output_config.effort sets its depth.
     // systemPrompt is the complete text from buildSystemPrompt.
-    function buildRequestBody(text, systemPrompt, stream) {
+    // maxTokens: 文章モード never passes it and so gets MAX_TOKENS, as before.
+    // 字幕モード passes SUBTITLE_MAX_TOKENS.
+    function buildRequestBody(text, systemPrompt, stream, maxTokens = MAX_TOKENS) {
       const body = {
         model: MODEL_ID,
-        max_tokens: MAX_TOKENS,
+        max_tokens: maxTokens,
         output_config: { effort: THINKING_EFFORT },
         system: systemPrompt,
         messages: [{ role: "user", content: text }],
@@ -1287,7 +1289,7 @@ or, when nothing was ambiguous:
 
     // Non-streaming path (used only by browsers that cannot read a stream).
     // Returns the text plus how the response ended.
-    async function translate(text, systemPrompt, apiKey, signal = null) {
+    async function translate(text, systemPrompt, apiKey, signal = null, maxTokens = MAX_TOKENS) {
       const response = await fetch(API_URL, {
         method: "POST",
         signal,
@@ -1297,7 +1299,7 @@ or, when nothing was ambiguous:
           "anthropic-version": "2023-06-01",
           "anthropic-dangerous-direct-browser-access": "true",
         },
-        body: JSON.stringify(buildRequestBody(text, systemPrompt, false)),
+        body: JSON.stringify(buildRequestBody(text, systemPrompt, false, maxTokens)),
       });
       if (!response.ok) {
         const err = await response.json().catch(() => ({}));
@@ -1313,7 +1315,7 @@ or, when nothing was ambiguous:
       return { text: fullText, stopReason: data.stop_reason || null, stopDetails: data.stop_details || null };
     }
 
-    async function translateStream(text, systemPrompt, apiKey, signal, { onDelta, onComplete, onError }) {
+    async function translateStream(text, systemPrompt, apiKey, signal, { onDelta, onComplete, onError }, maxTokens = MAX_TOKENS) {
       // When the user pressed CANCEL, handleCancel has already reset the screen:
       // the aborted request must not surface as an error.
       const fail = (e, partialText = "") => { if (!signal?.aborted) onError(e, partialText); };
@@ -1321,7 +1323,7 @@ or, when nothing was ambiguous:
       // Fallback to non-streaming if ReadableStream not supported
       if (!window.ReadableStream || !window.TextDecoder) {
         try {
-          const result = await translate(text, systemPrompt, apiKey, signal);
+          const result = await translate(text, systemPrompt, apiKey, signal, maxTokens);
           onComplete(result.text, { stopReason: result.stopReason, stopDetails: result.stopDetails });
         } catch (e) { fail(e); }
         return;
@@ -1338,7 +1340,7 @@ or, when nothing was ambiguous:
             "anthropic-version": "2023-06-01",
             "anthropic-dangerous-direct-browser-access": "true",
           },
-          body: JSON.stringify(buildRequestBody(text, systemPrompt, true)),
+          body: JSON.stringify(buildRequestBody(text, systemPrompt, true, maxTokens)),
         });
       } catch (e) { fail(e); return; }
 
@@ -1491,6 +1493,287 @@ or, when nothing was ambiguous:
       return {
         message: `応答が通常とは違う形で終わりました（stop_reason: ${stopReason || "不明"}）。` + (hasText ? "\n下の訳文は途中までの可能性があります。" : ""),
         showPartial: true,
+      };
+    }
+
+    // ══ 字幕モード (subtitle mode): input, parsing, checks ═══════════════════
+    // Everything from here to the flags belongs to 字幕モード only.
+    // 文章モード calls none of it.
+
+    // Subtitle output is long: every card carries its English, and often a
+    // Japanese gloss and a reason. So the ceiling is never below 24000,
+    // whatever MAX_TOKENS is set to. (Documented output limit of the model:
+    // 128K tokens.)
+    const SUBTITLE_MAX_TOKENS = Math.max(MAX_TOKENS, 24000);
+
+    // 「長め」 chip: shown when one line of a card is longer than `line`
+    // characters, or the whole card is longer than `card`. It is a guide for
+    // the author. Nothing is ever cut to fit it.
+    const SUBTITLE_LENGTH_GUIDE = { line: 42, card: 84 };
+
+    // Tags the model may put on a card, and the chip shown for each.
+    // CTX (a heading or stage direction) has no chip: such blocks are not shown.
+    const SUBTITLE_CHIP_LABELS = { MERGED: "まとめ", SPLIT: "分割", REBUILT: "作り替え", PAIR: "2人で1枚", CUT: "カット" };
+
+    // A line that is nothing but a timecode: 0:23 / 00:00:23 / 00:00:23,500
+    // (square or round brackets around it are tolerated).
+    const SUBTITLE_TIMECODE_LINE = /^[\[(]?\s*((?:\d{1,2}:)?\d{1,2}:\d{2})(?:[.,]\d{1,3})?\s*[\])]?$/;
+
+    // "00:00:07,500" → "0:07"    "01:02:03" → "1:02:03"    "0:23" → "0:23"
+    function shortTimeLabel(timecode) {
+      const parts = timecode.split(":").map((p) => parseInt(p, 10));
+      const s = parts.pop();
+      const m = parts.pop();
+      const h = parts.length ? parts.pop() : 0;
+      const two = (n) => String(n).padStart(2, "0");
+      return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
+    }
+
+    // Numbers the pasted text. Returns [{ n, text, time }]: n is the line's
+    // L number, time its label ("0:07") or null.
+    //   · empty lines are dropped
+    //   · a line that is only a timecode, or a cue line with "-->", is not a
+    //     line of its own: its start time becomes the label of the next text line
+    //   · SRT index numbers and a WEBVTT header are dropped
+    function numberSubtitleInput(raw) {
+      let rows = String(raw || "").split(/\r\n|\r|\n/).map((row) => row.trim());
+
+      // WEBVTT header: from the WEBVTT line to the first blank line (or the first cue).
+      let first = 0;
+      while (first < rows.length && rows[first] === "") first++;
+      if (first < rows.length && /^WEBVTT/.test(rows[first])) {
+        let end = first;
+        while (end < rows.length && rows[end] !== "" && !rows[end].includes("-->")) end++;
+        rows = rows.slice(end);
+      }
+
+      rows = rows.filter((row) => row !== "");
+      const lines = [];
+      let pendingTime = null;
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        if (row.includes("-->")) {
+          // A cue line: 00:00:07,500 --> 00:00:09,000. Its start time is the label.
+          const start = row.match(/((?:\d{1,2}:)?\d{1,2}:\d{2})(?:[.,]\d{1,3})?/);
+          if (start) pendingTime = shortTimeLabel(start[1]);
+          continue;
+        }
+        // An SRT index: a bare integer directly followed by a cue line.
+        if (/^\d+$/.test(row) && i + 1 < rows.length && rows[i + 1].includes("-->")) continue;
+        const timecode = row.match(SUBTITLE_TIMECODE_LINE);
+        if (timecode) {
+          pendingTime = shortTimeLabel(timecode[1]);
+          continue;
+        }
+        lines.push({ n: lines.length + 1, text: row, time: pendingTime });
+        pendingTime = null;
+      }
+      return lines;
+    }
+
+    // The user message for 字幕モード: the memo, then every numbered line.
+    function buildSubtitleMessage(memo, lines) {
+      const memoText = String(memo || "").trim();
+      return [
+        "<memo>",
+        memoText || "none",
+        "</memo>",
+        "<lines>",
+        ...lines.map((l) => (l.time ? `[L${l.n} @${l.time}] ${l.text}` : `[L${l.n}] ${l.text}`)),
+        "</lines>",
+      ].join("\n");
+    }
+
+    // The text inside one [NAME] … [/NAME] section of the response. A missing
+    // closing tag is tolerated (the response may have been cut off): the
+    // section then runs to the next section tag, or to the end.
+    function subtitleSection(raw, name) {
+      const open = raw.search(new RegExp("\\[" + name + "\\]", "i"));
+      if (open < 0) return "";
+      const rest = raw.slice(open + name.length + 2);
+      const end = rest.search(/\[\/?(?:READING|SUBTITLES|NOTE)\]/i);
+      return (end < 0 ? rest : rest.slice(0, end)).trim();
+    }
+
+    // "L4" / "L4-L6" / "L4,L7" / "L4(1/2)" → [{ line, part, of }], one entry
+    // per source line. Spaces anywhere are tolerated.
+    function parseSourceRefs(text) {
+      const refs = [];
+      const compact = String(text || "").replace(/\s+/g, "");
+      const pattern = /L(\d+)(?:[-–~〜]L?(\d+))?(?:\((\d+)\/(\d+)\))?/gi;
+      let m;
+      while ((m = pattern.exec(compact)) !== null) {
+        const from = parseInt(m[1], 10);
+        const to = m[2] ? parseInt(m[2], 10) : from;
+        const part = m[3] ? parseInt(m[3], 10) : null;
+        const of = m[4] ? parseInt(m[4], 10) : null;
+        const last = to >= from && to - from <= 300 ? to : from;
+        for (let line = from; line <= last; line++) refs.push({ line, part, of });
+      }
+      return refs;
+    }
+
+    // Reads the model's response. A card starts at a line beginning with "@":
+    // card number, source lines, then any tags. EN: / JP: / WHY: lines belong
+    // to the card above them; two EN: lines make a two-line card.
+    // Returns { reading, note, cards } with cards as
+    // { number, refs, tags, en: [lines], jp, why }.
+    function parseSubtitleResponse(raw) {
+      const text = String(raw || "");
+      const reading = subtitleSection(text, "READING");
+      const note = subtitleSection(text, "NOTE");
+      const body = subtitleSection(text, "SUBTITLES");
+      const blocks = [];
+      let card = null;
+      let lastField = null;   // the field a line without a label continues
+      for (const bodyLine of body.split(/\r\n|\r|\n/)) {
+        const line = bodyLine.trim();
+        if (line === "") continue;
+        const head = line.match(/^@\s*(\d+)\s*(.*)$/);
+        if (head) {
+          const tags = [];
+          const refsText = head[2].replace(/\b(MERGED|SPLIT|REBUILT|PAIR|CUT|CTX)\b/gi, (tag) => {
+            const name = tag.toUpperCase();
+            if (!tags.includes(name)) tags.push(name);
+            return " ";
+          });
+          card = { number: parseInt(head[1], 10), refs: parseSourceRefs(refsText), tags, en: [], jp: "", why: "" };
+          blocks.push(card);
+          lastField = null;
+          continue;
+        }
+        if (!card) continue;   // text before the first card
+        const field = line.match(/^(EN|JP|WHY)\s*[:：]\s*(.*)$/i);
+        if (field) {
+          const key = field[1].toUpperCase();
+          const value = field[2].trim();
+          if (key === "EN") {
+            if (value) card.en.push(value);
+          } else if (key === "JP") {
+            card.jp = card.jp ? card.jp + "\n" + value : value;
+          } else {
+            card.why = card.why ? card.why + "\n" + value : value;
+          }
+          lastField = key;
+          continue;
+        }
+        if (lastField === "EN") card.en.push(line);
+        else if (lastField === "JP") card.jp += "\n" + line;
+        else if (lastField === "WHY") card.why += "\n" + line;
+      }
+      // A block counts only when it is complete: it has English, or it is
+      // marked CUT or CTX. (A header with nothing under it is what a response
+      // cut off in mid-card looks like; its lines must show up as missing.)
+      const cards = blocks.filter((c) => c.en.length > 0 || c.tags.includes("CUT") || c.tags.includes("CTX"));
+      return { reading, note, cards };
+    }
+
+    // CUT: spoken but deliberately given no subtitle. CTX: not speech at all.
+    const isCutBlock = (card) => card.tags.includes("CUT") && card.en.length === 0;
+    const isCtxBlock = (card) => card.tags.includes("CTX") && card.en.length === 0;
+
+    // Source lines that no block refers to — neither as a subtitle, nor as
+    // CUT, nor as CTX. These are shown in the red warning.
+    function missingSubtitleLines(lines, cards) {
+      const covered = new Set();
+      cards.forEach((c) => c.refs.forEach((r) => covered.add(r.line)));
+      return lines.filter((l) => !covered.has(l.n));
+    }
+
+    // The Japanese of a card, taken from the app's own numbered copy of the
+    // input — never from the model's output.
+    function cardSourceRows(card, lineByNumber) {
+      return card.refs.map((r) => {
+        const source = lineByNumber[r.line];
+        return {
+          n: r.line,
+          text: source ? source.text : `（L${r.line} は入力にありません）`,
+          part: r.part && r.of ? `${r.part}/${r.of}` : "",
+        };
+      });
+    }
+
+    // The time label of a card: that of its first source line, if it has one.
+    function cardTimeLabel(card, lineByNumber) {
+      const first = card.refs.length ? lineByNumber[card.refs[0].line] : null;
+      return first && first.time ? first.time : "";
+    }
+
+    function isLongCard(card) {
+      const total = card.en.reduce((sum, line) => sum + line.length, 0);
+      return card.en.some((line) => line.length > SUBTITLE_LENGTH_GUIDE.line) || total > SUBTITLE_LENGTH_GUIDE.card;
+    }
+
+    // 「英語を全部コピー」: the English of every subtitle card, in order, one
+    // blank line between cards.
+    function allEnglishText(cards) {
+      return cards
+        .filter((c) => c.en.length > 0)
+        .map((c) => c.en.join("\n"))
+        .join("\n\n");
+    }
+
+    // 「対訳を全部コピー」: for each card its number and time label, then
+    // 元：Japanese and EN：English. A CUT card gives （カット：reason）.
+    function allBilingualText(cards, lines) {
+      const lineByNumber = {};
+      lines.forEach((l) => { lineByNumber[l.n] = l; });
+      return cards
+        .filter((c) => !isCtxBlock(c))
+        .map((c) => {
+          const time = cardTimeLabel(c, lineByNumber);
+          const source = cardSourceRows(c, lineByNumber)
+            .map((r) => r.text + (r.part ? `（${r.part}）` : ""))
+            .join("\n");
+          return [
+            `#${c.number}` + (time ? ` @${time}` : ""),
+            `元：${source}`,
+            isCutBlock(c) ? `（カット：${c.why || "理由の記載なし"}）` : `EN：${c.en.join("\n")}`,
+          ].join("\n");
+        })
+        .join("\n\n");
+    }
+
+    // While the response is still arriving: how many card headers have come
+    // in, and how far down the source lines they reach (for the progress bar).
+    function subtitleProgress(partialText, totalLines) {
+      const start = partialText.search(/\[SUBTITLES\]/i);
+      if (start < 0) return { cards: 0, percent: 0 };
+      let body = partialText.slice(start);
+      const end = body.search(/\[\/SUBTITLES\]|\[NOTE\]/i);
+      if (end >= 0) body = body.slice(0, end);
+      const heads = body.match(/^[ \t]*@[ \t]*\d+[^\r\n]*/gm) || [];
+      let reached = 0;
+      heads.forEach((head) => {
+        parseSourceRefs(head.replace(/^[ \t]*@[ \t]*\d+/, "")).forEach((r) => { if (r.line > reached) reached = r.line; });
+      });
+      return { cards: heads.length, percent: totalLines > 0 ? Math.min((reached / totalLines) * 100, 100) : 0 };
+    }
+
+    // How a 字幕モード response ended. The rules are those of describeEnding
+    // (文章モード); only the wording for a response cut off at the token limit
+    // is different.
+    function describeSubtitleEnding(stopReason, stopDetails, rawText) {
+      const ending = describeEnding(stopReason, stopDetails, rawText);
+      if (ending && (stopReason === "max_tokens" || stopReason === "model_context_window_exceeded")) {
+        return { message: "長すぎて途中で切れました。くだりを2つに分けて訳してください。", showPartial: ending.showPartial };
+      }
+      return ending;
+    }
+
+    // Everything SubtitleResult needs to draw one response.
+    //   lines  — the app's own numbered copy of the input (never the model's)
+    //   notice — set when the response did not end normally
+    function buildSubtitleResult(rawText, lines, notice) {
+      const parsed = parseSubtitleResponse(rawText);
+      return {
+        lines,
+        raw: rawText || "",
+        notice: notice || "",
+        reading: parsed.reading,
+        note: parsed.note,
+        cards: parsed.cards,
+        missing: parsed.cards.length > 0 ? missingSubtitleLines(lines, parsed.cards) : [],
       };
     }
 

@@ -133,6 +133,16 @@
         min-height: 44px !important;
         padding: 0 14px !important;
       }
+      .depth-toggle {
+        gap: 0 !important;
+      }
+      .depth-toggle button {
+        width: 33.33% !important;
+        min-height: 44px !important;
+        font-size: 12px !important;
+        padding: 9px 2px !important;
+        letter-spacing: 0.5px !important;
+      }
       .subtitle-copy-all {
         flex-direction: column !important;
       }
@@ -1295,13 +1305,14 @@ or, when nothing was ambiguous:
     // There is deliberately no "thinking" field: on this model thinking is
     // always on and cannot be turned off; output_config.effort sets its depth.
     // systemPrompt is the complete text from buildSystemPrompt.
-    // maxTokens: 文章モード never passes it and so gets MAX_TOKENS, as before.
-    // 字幕モード passes SUBTITLE_MAX_TOKENS.
-    function buildRequestBody(text, systemPrompt, stream, maxTokens = MAX_TOKENS) {
+    // settings: 文章モード never passes it and so gets MODEL_ID, THINKING_EFFORT
+    // and MAX_TOKENS, as before. 字幕モード passes the model and effort of the
+    // depth chosen on screen (Fast / Normal / Intelligence) and its own ceiling.
+    function buildRequestBody(text, systemPrompt, stream, settings = {}) {
       const body = {
-        model: MODEL_ID,
-        max_tokens: maxTokens,
-        output_config: { effort: THINKING_EFFORT },
+        model: settings.model || MODEL_ID,
+        max_tokens: settings.maxTokens || MAX_TOKENS,
+        output_config: { effort: settings.effort || THINKING_EFFORT },
         system: systemPrompt,
         messages: [{ role: "user", content: text }],
       };
@@ -1311,7 +1322,7 @@ or, when nothing was ambiguous:
 
     // Non-streaming path (used only by browsers that cannot read a stream).
     // Returns the text plus how the response ended.
-    async function translate(text, systemPrompt, apiKey, signal = null, maxTokens = MAX_TOKENS) {
+    async function translate(text, systemPrompt, apiKey, signal = null, settings = {}) {
       const response = await fetch(API_URL, {
         method: "POST",
         signal,
@@ -1321,7 +1332,7 @@ or, when nothing was ambiguous:
           "anthropic-version": "2023-06-01",
           "anthropic-dangerous-direct-browser-access": "true",
         },
-        body: JSON.stringify(buildRequestBody(text, systemPrompt, false, maxTokens)),
+        body: JSON.stringify(buildRequestBody(text, systemPrompt, false, settings)),
       });
       if (!response.ok) {
         const err = await response.json().catch(() => ({}));
@@ -1337,7 +1348,7 @@ or, when nothing was ambiguous:
       return { text: fullText, stopReason: data.stop_reason || null, stopDetails: data.stop_details || null };
     }
 
-    async function translateStream(text, systemPrompt, apiKey, signal, { onDelta, onComplete, onError }, maxTokens = MAX_TOKENS) {
+    async function translateStream(text, systemPrompt, apiKey, signal, { onDelta, onComplete, onError }, settings = {}) {
       // When the user pressed CANCEL, handleCancel has already reset the screen:
       // the aborted request must not surface as an error.
       const fail = (e, partialText = "") => { if (!signal?.aborted) onError(e, partialText); };
@@ -1345,7 +1356,7 @@ or, when nothing was ambiguous:
       // Fallback to non-streaming if ReadableStream not supported
       if (!window.ReadableStream || !window.TextDecoder) {
         try {
-          const result = await translate(text, systemPrompt, apiKey, signal, maxTokens);
+          const result = await translate(text, systemPrompt, apiKey, signal, settings);
           onComplete(result.text, { stopReason: result.stopReason, stopDetails: result.stopDetails });
         } catch (e) { fail(e); }
         return;
@@ -1362,7 +1373,7 @@ or, when nothing was ambiguous:
             "anthropic-version": "2023-06-01",
             "anthropic-dangerous-direct-browser-access": "true",
           },
-          body: JSON.stringify(buildRequestBody(text, systemPrompt, true, maxTokens)),
+          body: JSON.stringify(buildRequestBody(text, systemPrompt, true, settings)),
         });
       } catch (e) { fail(e); return; }
 
@@ -1527,6 +1538,53 @@ or, when nothing was ambiguous:
     // whatever MAX_TOKENS is set to. (Documented output limit of the model:
     // 128K tokens.)
     const SUBTITLE_MAX_TOKENS = Math.max(MAX_TOKENS, 24000);
+
+    // ── The three depths of 字幕モード: Fast / Normal / Intelligence ──────────
+    // THIS TABLE IS THE ONE PLACE TO EDIT when a new model comes out, or when a
+    // depth should think more or less. The request, the buttons and everything
+    // the screen says about a depth are read from here.
+    //   label     — the name on the button
+    //   model     — the model's API name (what is sent)
+    //   modelName — the model's name as the screen shows it
+    //   effort    — how deeply it thinks: "low" | "medium" | "high" | "xhigh" | "max"
+    //   cost      — a rough word for how many tokens it spends, shown on screen
+    //   use       — what the depth is for, shown on screen
+    // All three models take the same request; only model and effort differ.
+    // (Checked against the official docs on 2026-12-03: prices per million
+    // tokens, input / output — Sonnet 5.5 $2 / $10, Opus 5.5 $4 / $20,
+    // Fable 5.2 $8 / $40.)
+    const SUBTITLE_DEPTHS = [
+      {
+        key: "fast",
+        label: "Fast",
+        model: "claude-sonnet-5-5",
+        modelName: "Claude Sonnet 5.5",
+        effort: "low",
+        cost: "小",
+        use: "簡単な単語や短いやり取りを、作業的に手早く。",
+      },
+      {
+        key: "normal",
+        label: "Normal",
+        model: "claude-opus-5-5",
+        modelName: "Claude Opus 5.5",
+        effort: "medium",
+        cost: "中",
+        use: "普段のくだり。迷ったらこれ。",
+      },
+      {
+        key: "intelligence",
+        label: "Intelligence",
+        model: "claude-fable-5-2",
+        modelName: "Claude Fable 5.2",
+        effort: "high",
+        cost: "大",
+        use: "言葉遊びや、伏線とオチが絡む難しいくだりを、じっくり。",
+      },
+    ];
+    // The depth selected on every load. The choice is not stored.
+    const SUBTITLE_DEFAULT_DEPTH = "normal";
+    const subtitleDepth = (key) => SUBTITLE_DEPTHS.find((d) => d.key === key) || SUBTITLE_DEPTHS[0];
 
     // 「長め」 chip: shown when one line of a card is longer than `line`
     // characters, or the whole card is longer than `card`. It is a guide for
@@ -1786,10 +1844,12 @@ or, when nothing was ambiguous:
     // Everything SubtitleResult needs to draw one response.
     //   lines  — the app's own numbered copy of the input (never the model's)
     //   notice — set when the response did not end normally
-    function buildSubtitleResult(rawText, lines, notice) {
+    //   depth  — the SUBTITLE_DEPTHS entry the request was sent with
+    function buildSubtitleResult(rawText, lines, notice, depth) {
       const parsed = parseSubtitleResponse(rawText);
       return {
         lines,
+        depth: depth || null,
         raw: rawText || "",
         notice: notice || "",
         reading: parsed.reading,
@@ -2303,9 +2363,18 @@ or, when nothing was ambiguous:
         </div>
       ) : null;
 
+      // Which depth made this result: its name, model and effort. Results are
+      // compared across depths, so each one says where it came from.
+      const depthLine = result.depth ? (
+        <div className="subtitle-depth-used" style={{ fontFamily: sans, fontSize: 12, letterSpacing: 1, color: "#111111", margin: "0 2px 10px" }}>
+          {result.depth.label}（{result.depth.modelName} · {result.depth.effort}）で作成
+        </div>
+      ) : null;
+
       if (result.cards.length === 0) {
         return (
           <div className="subtitle-result" style={{ marginTop: 24 }}>
+            {depthLine}
             {noticeBox}
             {result.raw.trim() && (
               <div className="subtitle-fallback" style={box}>
@@ -2340,6 +2409,7 @@ or, when nothing was ambiguous:
 
       return (
         <div className="subtitle-result" style={{ marginTop: 24 }}>
+          {depthLine}
           {noticeBox}
 
           {result.missing.length > 0 && (
@@ -2446,6 +2516,10 @@ or, when nothing was ambiguous:
       const [memo, setMemo] = useState("");
       const [subResult, setSubResult] = useState(null);
       const [subCardCount, setSubCardCount] = useState(0);   // card headers received so far, while streaming
+      // Fast / Normal / Intelligence: which model and effort the next 字幕モード
+      // request uses. Starts at SUBTITLE_DEFAULT_DEPTH on every load.
+      const [depth, setDepth] = useState(SUBTITLE_DEFAULT_DEPTH);
+      const chosenDepth = subtitleDepth(depth);
       const subtitleMode = mode === "subtitle";
       const chooseMode = (next) => {
         setMode(next);
@@ -2633,6 +2707,9 @@ or, when nothing was ambiguous:
         }, 100);
 
         const messageText = buildSubtitleMessage(memo, lines);
+        // The depth as it stands when EXECUTE is pressed; the result keeps it.
+        const depthNow = chosenDepth;
+        console.log("SUBTITLE MODE DEPTH:", depthNow.label, depthNow.model, depthNow.effort);
         console.log("SUBTITLE MODE MESSAGE:", messageText);
         let endedOk = true; // false when the model declined, was cut off, or an error occurred
 
@@ -2652,7 +2729,7 @@ or, when nothing was ambiguous:
               if (ending) endedOk = false;
               // A declined response is not shown at all; one that was cut off is shown as far as it got.
               const showText = !ending || ending.showPartial;
-              const result = buildSubtitleResult(showText ? fullText : "", lines, ending ? ending.message : "");
+              const result = buildSubtitleResult(showText ? fullText : "", lines, ending ? ending.message : "", depthNow);
               console.log("PARSED:", result);
               setSubResult(result);
             },
@@ -2661,12 +2738,12 @@ or, when nothing was ambiguous:
               const message = e.message || "エラーが発生しました。";
               if (partialText.trim()) {
                 // Keep what arrived, but say clearly that it is not complete.
-                setSubResult(buildSubtitleResult(partialText, lines, `エラーのため途中で止まりました（${message.replace(/。$/, "")}）。`));
+                setSubResult(buildSubtitleResult(partialText, lines, `エラーのため途中で止まりました（${message.replace(/。$/, "")}）。`, depthNow));
               } else {
                 setError(message);
               }
             },
-          }, SUBTITLE_MAX_TOKENS);
+          }, { model: depthNow.model, effort: depthNow.effort, maxTokens: SUBTITLE_MAX_TOKENS });
         } catch (e) {
           if (e.name !== "AbortError") {
             endedOk = false;
@@ -3011,6 +3088,56 @@ or, when nothing was ambiguous:
                     display: "block",
                   }}
                 />
+              </div>
+            )}
+
+            {/* ── Fast / Normal / Intelligence — 字幕モード only. Not stored. ── */}
+            {/* The names, models and descriptions all come from SUBTITLE_DEPTHS. */}
+            {subtitleMode && (
+              <div className="depth-box" style={{ ...cardBase, marginTop: 10, padding: "12px 16px 12px" }}>
+                <div className="depth-toggle" style={{ display: "flex", gap: 10 }}>
+                  {SUBTITLE_DEPTHS.map((d) => {
+                    const isActive = d.key === depth;
+                    return (
+                      <button
+                        key={d.key}
+                        onClick={() => setDepth(d.key)}
+                        disabled={loading}
+                        aria-pressed={isActive}
+                        style={{
+                          flex: 1,
+                          background: isActive ? "#E8720C" : "transparent",
+                          border: `1px solid ${isActive ? "#E8720C" : "#111111"}`,
+                          color: isActive ? "#ffffff" : "#111111",
+                          fontFamily: "'DM Mono', 'Noto Sans JP', monospace",
+                          fontSize: 12,
+                          letterSpacing: 2,
+                          padding: "9px 8px",
+                          cursor: loading ? "not-allowed" : "pointer",
+                          transition: "all 0.25s",
+                          borderRadius: 2,
+                          fontWeight: isActive ? 600 : 400,
+                        }}
+                      >
+                        {d.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {/* What the selected one uses, and what it is for. */}
+                <div className="depth-info" style={{
+                  marginTop: 10,
+                  fontFamily: "'Noto Sans JP', 'Hiragino Sans', sans-serif",
+                  fontSize: 13,
+                  lineHeight: 1.8,
+                  color: "#111111",
+                }}>
+                  <div>
+                    使用モデル：<span className="depth-model" style={{ fontWeight: 700 }}>{chosenDepth.modelName}</span>
+                    <span style={{ color: "#444444" }}>　考える深さ：{chosenDepth.effort}　消費：{chosenDepth.cost}</span>
+                  </div>
+                  <div className="depth-use" style={{ fontSize: 12, color: "#444444" }}>用途：{chosenDepth.use}</div>
+                </div>
               </div>
             )}
 
